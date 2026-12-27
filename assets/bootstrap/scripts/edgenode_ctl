@@ -1,0 +1,139 @@
+#!/system/bin/sh
+# EdgeNode Universal Master Service Controller (Zero-Termux Core Stack)
+BASE=/data/adb/edgenode
+BB="$BASE/bin/busybox"
+CMD="${1:-status}"
+ARG2="${2:-}"
+RUN="$BASE/run"
+LOG="$BASE/log"
+LOCKF="$RUN/perf.lock"
+LEASED="$RUN/leases"
+STBIN="$BASE/bin/syncthing"
+STHOME="$BASE/syncthing"
+STLOG="$LOG/syncthing.log"
+FSPID="$RUN/fileshare.pid"
+SSHPID="$RUN/sshd.pid"
+
+mkdir -p "$RUN" "$LEASED" "$LOG" "$STHOME" /sdcard/Workstation/shared /sdcard/Workstation/obsidian_mirror /sdcard/Workstation/media/in /sdcard/Workstation/media/out /sdcard/Workstation/models 2>/dev/null || true
+
+start_sshd() {
+  if [ -f "$SSHPID" ] && kill -0 "$(cat "$SSHPID" 2>/dev/null)" 2>/dev/null; then
+    echo "[edgenode] sshd already running (port 8022)"
+    return 0
+  fi
+  if [ -x "$BASE/debian/rootfs/usr/sbin/sshd" ]; then
+    "$BASE/bin/edgenode_debian" exec "mkdir -p /run/sshd && /usr/sbin/sshd -p 8022 -o PasswordAuthentication=no -o PermitRootLogin=prohibit-password -o PidFile=/run/sshd.pid" >/dev/null 2>&1
+    sleep 1
+    pid=$(cat "$BASE/debian/rootfs/run/sshd.pid" 2>/dev/null)
+    [ -n "$pid" ] && echo "$pid" > "$SSHPID"
+    echo "[edgenode] debian sshd started on :8022 (pubkey-only)"
+    return 0
+  fi
+  echo "[edgenode] openssh-server not installed in Debian rootfs yet" >&2
+  return 1
+}
+
+stop_sshd() {
+  [ -f "$SSHPID" ] && kill "$(cat "$SSHPID" 2>/dev/null)" 2>/dev/null || true
+  pkill -f "sshd -p 8022" 2>/dev/null || true
+  rm -f "$SSHPID"
+  echo "[edgenode] sshd stopped"
+}
+
+start_syncthing() {
+  if pgrep -x syncthing >/dev/null 2>&1; then
+    echo "[edgenode] syncthing already running (127.0.0.1:8384)"
+    return 0
+  fi
+  [ -x "$STBIN" ] || { echo "[edgenode] syncthing binary not installed" >&2; return 1; }
+  nohup "$STBIN" serve --home="$STHOME" --gui-address=127.0.0.1:8384 --no-browser --no-restart >>"$STLOG" 2>&1 </dev/null &
+  sleep 2
+  "$STBIN" device-id --home="$STHOME" 2>/dev/null > "$RUN/syncthing_id.cache" || true
+  pgrep -x syncthing >/dev/null 2>&1 && echo "[edgenode] syncthing started (127.0.0.1:8384)" || { echo "[edgenode] syncthing failed" >&2; return 1; }
+}
+
+stop_syncthing() {
+  pkill -x syncthing 2>/dev/null || true
+  echo "[edgenode] syncthing stopped"
+}
+
+start_fileshare() {
+  TSIP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')
+  BIND="${TSIP:-127.0.0.1}"
+  if [ -f "$FSPID" ] && kill -0 "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null; then
+    echo "[edgenode] fileshare already running (http://$BIND:8088)"
+    return 0
+  fi
+  "$BB" httpd -p "$BIND:8088" -h /sdcard/Workstation/shared
+  pid=$(pgrep -f "httpd -p $BIND:8088" | head -n 1)
+  [ -n "$pid" ] && echo "$pid" > "$FSPID"
+  echo "[edgenode] fileshare started (http://$BIND:8088 -> /sdcard/Workstation/shared)"
+}
+
+stop_fileshare() {
+  [ -f "$FSPID" ] && kill "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null || true
+  pkill -f "httpd -p .*:8088" 2>/dev/null || true
+  rm -f "$FSPID"
+  echo "[edgenode] fileshare stopped"
+}
+
+case "$CMD" in
+  usb-charge)
+    /system/bin/svc usb setScreenUnlockedFunctions 2>/dev/null || true
+    /system/bin/svc usb setFunctions 2>/dev/null || true
+    echo "[edgenode] USB reset to charge-only"
+    ;;
+  sshd-start) start_sshd ;;
+  sshd-stop) stop_sshd ;;
+  syncthing-start) start_syncthing ;;
+  syncthing-stop) stop_syncthing ;;
+  syncthing-id) [ -x "$STBIN" ] && "$STBIN" device-id --home="$STHOME" 2>/dev/null ;;
+  fileshare-start) start_fileshare ;;
+  fileshare-stop) stop_fileshare ;;
+  auto-start) "$BASE/bin/edgenode_auto" start ;;
+  auto-stop) "$BASE/bin/edgenode_auto" stop ;;
+  guard-start) "$BASE/bin/edgenode_guard" start ;;
+  guard-stop) "$BASE/bin/edgenode_guard" stop ;;
+  lease-acquire)
+    tag="${ARG2:-default}"
+    date +%s > "$LEASED/$tag"
+    [ ! -f "$LOCKF" ] && "$BASE/bin/edgenode_perf" workstation >/dev/null 2>&1
+    echo "[edgenode] lease acquired: $tag"
+    ;;
+  lease-release)
+    tag="${ARG2:-default}"
+    rm -f "$LEASED/$tag"
+    if [ -z "$(ls -A "$LEASED" 2>/dev/null)" ] && [ ! -f "$LOCKF" ]; then
+      "$BASE/bin/edgenode_perf" daily >/dev/null 2>&1
+    fi
+    echo "[edgenode] lease released: $tag"
+    ;;
+  lock)
+    case "$ARG2" in
+      daily|workstation|powersave)
+        echo "$ARG2" > "$LOCKF"
+        "$BASE/bin/edgenode_perf" "$ARG2"
+        echo "[edgenode] perf locked: $ARG2"
+        ;;
+      *) echo "Usage: edgenode_ctl lock {daily|workstation|powersave}" ;;
+    esac
+    ;;
+  unlock)
+    rm -f "$LOCKF"
+    echo "[edgenode] perf lock cleared"
+    ;;
+  workstation) "$BASE/bin/edgenode_perf" workstation ;;
+  daily) "$BASE/bin/edgenode_perf" daily ;;
+  powersave) "$BASE/bin/edgenode_perf" powersave ;;
+  status|*)
+    echo "=== EDGENODE RUNTIME ==="
+    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
+    "$BASE/bin/edgenode_mon_ctl" status
+    "$BASE/bin/edgenode_auto" status
+    "$BASE/bin/edgenode_guard" status
+    [ -d "$BASE/debian/rootfs/etc" ] && "$BASE/bin/edgenode_debian" status || echo "debian: not installed"
+    pgrep -x syncthing >/dev/null 2>&1 && echo "syncthing: running" || echo "syncthing: stopped"
+    pgrep -f "sshd -p 8022" >/dev/null 2>&1 && echo "sshd: running" || echo "sshd: stopped"
+    "$BASE/bin/edgenode_perf" status
+    ;;
+esac

@@ -1,0 +1,14 @@
+# EdgeNode Build Artifacts & Local Secrets
+build/
+build.local.ps1
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.class
+*.dex
+*.flat
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

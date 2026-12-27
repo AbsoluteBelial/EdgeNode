@@ -1,0 +1,14 @@
+#!/system/bin/sh
+read -r req_line
+while IFS= read -r hdr; do
+  hdr=$(printf '%s' "$hdr" | tr -d '\r')
+  [ -z "$hdr" ] && break
+done
+path=$(printf '%s' "$req_line" | /data/adb/edgenode/bin/busybox awk '{print $2}')
+if [ "$path" = "/status" ] || [ "$path" = "/" ]; then
+  body=$(/data/adb/edgenode/bin/edgenode_mon_probe)
+  len=$(printf '%s' "$body" | wc -c)
+  printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$len" "$body"
+else
+  printf 'HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found'
+fi

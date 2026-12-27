@@ -1,0 +1,34 @@
+#!/system/bin/sh
+BASE=/data/adb/edgenode
+BB="$BASE/bin/busybox"
+PIDF="$BASE/run/mon.pid"
+mkdir -p "$BASE/run" 2>/dev/null || true
+
+case "${1:-status}" in
+  start)
+    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+      echo "[edgenode_mon] already running (pid=$(cat "$PIDF"))"
+      exit 0
+    fi
+    if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:18081'; then
+      echo "[edgenode_mon] port 127.0.0.1:18081 already served"
+      exit 0
+    fi
+    nohup "$BB" tcpsvd -c 8 127.0.0.1 18081 "$BASE/bin/edgenode_mon_cgi" </dev/null >/dev/null 2>&1 &
+    echo $! > "$PIDF"
+    sleep 1
+    echo "[edgenode_mon] started pid=$(cat "$PIDF") bind=127.0.0.1:18081"
+    ;;
+  stop)
+    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$PIDF"
+    echo "[edgenode_mon] stopped"
+    ;;
+  status|*)
+    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+      echo "[edgenode_mon] running pid=$(cat "$PIDF") bind=127.0.0.1:18081"
+    else
+      echo "[edgenode_mon] stopped"
+    fi
+    ;;
+esac

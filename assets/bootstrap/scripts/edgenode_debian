@@ -1,0 +1,65 @@
+#!/system/bin/sh
+# EdgeNode Universal ARM64 Debian Chroot Controller
+BASE=/data/adb/edgenode
+ROOTFS="$BASE/debian/rootfs"
+BB="$BASE/bin/busybox"
+CMD="${1:-enter}"
+
+[ -d "$ROOTFS/etc" ] || { echo "[edgenode_debian] rootfs not installed at $ROOTFS" >&2; exit 1; }
+
+do_mount() {
+  "$BB" mountpoint -q "$ROOTFS/proc" || mount -t proc proc "$ROOTFS/proc"
+  "$BB" mountpoint -q "$ROOTFS/sys"  || mount -t sysfs sysfs "$ROOTFS/sys"
+  "$BB" mountpoint -q "$ROOTFS/dev"  || mount --bind /dev "$ROOTFS/dev"
+  "$BB" mountpoint -q "$ROOTFS/dev/pts" || mount -t devpts -o gid=5,mode=620 devpts "$ROOTFS/dev/pts"
+  mkdir -p "$ROOTFS/dev/shm" "$ROOTFS/mnt/workstation" "$ROOTFS/mnt/obsidian"
+  "$BB" mountpoint -q "$ROOTFS/dev/shm" || mount -t tmpfs -o size=2G,mode=1777 tmpfs "$ROOTFS/dev/shm"
+  if [ -d /sdcard/Workstation ]; then
+    "$BB" mountpoint -q "$ROOTFS/mnt/workstation" || mount --bind /sdcard/Workstation "$ROOTFS/mnt/workstation"
+  fi
+  if [ -d /sdcard/Workstation/obsidian_mirror ]; then
+    "$BB" mountpoint -q "$ROOTFS/mnt/obsidian" || mount --bind /sdcard/Workstation/obsidian_mirror "$ROOTFS/mnt/obsidian"
+  fi
+}
+
+do_umount() {
+  busy=0
+  for p in /proc/[0-9]*/root; do
+    [ "$(readlink "$p" 2>/dev/null)" = "$ROOTFS" ] && busy=$((busy + 1))
+  done
+  if [ "$busy" -gt 0 ]; then
+    echo "[edgenode_debian] refused umount: $busy active process(es)" >&2
+    return 1
+  fi
+  for m in "$ROOTFS/mnt/obsidian" "$ROOTFS/mnt/workstation" "$ROOTFS/dev/shm" "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc"; do
+    "$BB" mountpoint -q "$m" && { umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true; }
+  done
+  echo "[edgenode_debian] unmounted cleanly"
+}
+
+case "$CMD" in
+  mount)
+    do_mount
+    echo "[edgenode_debian] mounted at $ROOTFS"
+    ;;
+  umount) do_umount ;;
+  status)
+    mounted=0
+    "$BB" mountpoint -q "$ROOTFS/proc" && mounted=1
+    ver=$(cat "$ROOTFS/etc/debian_version" 2>/dev/null || echo unknown)
+    echo "debian_version=$ver mounted=$mounted rootfs=$ROOTFS"
+    ;;
+  exec)
+    shift
+    do_mount
+    exec "$BB" chroot "$ROOTFS" /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "$*"
+    ;;
+  enter|*)
+    do_mount
+    SH_BIN=/bin/bash
+    [ -x "$ROOTFS/bin/bash" ] || SH_BIN=/bin/sh
+    exec "$BB" chroot "$ROOTFS" /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$SH_BIN" -l
+    ;;
+esac

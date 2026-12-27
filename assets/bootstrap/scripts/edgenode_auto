@@ -1,0 +1,64 @@
+#!/system/bin/sh
+# EdgeNode Universal Adaptive Profile Engine (30s loop, refcounted leases + manual lock)
+BASE=/data/adb/edgenode
+PIDF="$BASE/run/auto.pid"
+LOGF="$BASE/log/auto.log"
+LOCKF="$BASE/run/perf.lock"
+LEASED="$BASE/run/leases"
+MODEF="$BASE/log/perf.mode"
+mkdir -p "$BASE/run" "$LEASED" "$BASE/log" 2>/dev/null || true
+
+loop_daemon() {
+  echo $$ > "$PIDF"
+  echo "$(date '+%m-%d %H:%M:%S') edgenode_auto started (pid=$$)" >> "$LOGF"
+  while true; do
+    cur=$(cat "$MODEF" 2>/dev/null || echo daily)
+    if [ -f "$LOCKF" ]; then
+      want=$(cat "$LOCKF" 2>/dev/null || echo daily)
+    else
+      busy=0
+      [ -n "$(ls -A "$LEASED" 2>/dev/null)" ] && busy=1
+      pgrep -x ffmpeg >/dev/null 2>&1 && busy=1
+      dumpsys display 2>/dev/null | grep -q 'uniqueId="virtual:com.android.shell,2000,scrcpy' && busy=1
+      cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 50)
+      stat=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo Unknown)
+      if [ "$busy" -eq 1 ]; then
+        want="workstation"
+      elif [ "$cap" -le 20 ] && [ "$stat" = "Discharging" ]; then
+        want="powersave"
+      else
+        want="daily"
+      fi
+    fi
+    if [ "$want" != "$cur" ]; then
+      "$BASE/bin/edgenode_perf" "$want" >/dev/null 2>&1 || true
+      echo "$(date '+%m-%d %H:%M:%S') switch: $cur -> $want" >> "$LOGF"
+    fi
+    sleep 30
+  done
+}
+
+case "${1:-status}" in
+  start)
+    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+      echo "[edgenode_auto] already running (pid=$(cat "$PIDF"))"
+      exit 0
+    fi
+    nohup sh "$0" _daemon </dev/null >/dev/null 2>&1 &
+    sleep 1
+    echo "[edgenode_auto] started (pid=$(cat "$PIDF" 2>/dev/null))"
+    ;;
+  stop)
+    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$PIDF"
+    echo "[edgenode_auto] stopped"
+    ;;
+  _daemon) loop_daemon ;;
+  status|*)
+    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+      echo "[edgenode_auto] running (pid=$(cat "$PIDF"), mode=$(cat "$MODEF" 2>/dev/null || echo daily), lock=$(cat "$LOCKF" 2>/dev/null || echo none))"
+    else
+      echo "[edgenode_auto] stopped"
+    fi
+    ;;
+esac

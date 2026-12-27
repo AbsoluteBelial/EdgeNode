@@ -1,0 +1,61 @@
+#!/system/bin/sh
+# EdgeNode Universal Performance Profile Controller
+BASE=/data/adb/edgenode
+[ -f "$BASE/etc/hardware.env" ] && . "$BASE/etc/hardware.env"
+MODE="${1:-status}"
+THROTTLEF="$BASE/run/throttled"
+MODEF="$BASE/log/perf.mode"
+mkdir -p "$BASE/run" "$BASE/log" 2>/dev/null || true
+
+set_if_w() {
+  [ -n "$1" ] && [ -w "$1" ] && [ -n "$2" ] && echo "$2" > "$1" 2>/dev/null || true
+}
+
+apply_cpu() {
+  if [ -f "$THROTTLEF" ]; then
+    echo "[edgenode_perf] thermal cap active: preserving throttled ceilings"
+    return 0
+  fi
+  [ -n "$MID_POLICY" ] && set_if_w "$MID_POLICY/scaling_max_freq" "$1"
+  [ -n "$PRIME_POLICY" ] && set_if_w "$PRIME_POLICY/scaling_max_freq" "$2"
+}
+
+case "$MODE" in
+  daily)
+    apply_cpu "$MID_MAX" "$PRIME_MAX"
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.min 0
+    set_if_w /dev/cpuctl/foreground/cpu.uclamp.min 0
+    set_if_w /proc/sys/walt/sched_boost 0
+    [ -n "$GPU_DIR" ] && set_if_w "$GPU_DIR/min_freq" "$GPU_MIN_FREQ"
+    [ -n "$GPU_DIR" ] && set_if_w "$GPU_DIR/max_freq" "$GPU_MAX_FREQ"
+    echo "daily" > "$MODEF"
+    echo "[edgenode_perf] applied: daily (balanced)"
+    ;;
+  workstation)
+    apply_cpu "$MID_MAX" "$PRIME_MAX"
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.min 20
+    set_if_w /dev/cpuctl/foreground/cpu.uclamp.min 10
+    set_if_w /proc/sys/walt/sched_boost 1
+    [ -n "$GPU_DIR" ] && set_if_w "$GPU_DIR/min_freq" "$GPU_WS_MIN"
+    [ -n "$GPU_DIR" ] && set_if_w "$GPU_DIR/max_freq" "$GPU_MAX_FREQ"
+    echo "workstation" > "$MODEF"
+    echo "[edgenode_perf] applied: workstation (uclamp=20, boost=1)"
+    ;;
+  powersave)
+    apply_cpu "$MID_SAVE" "$PRIME_SAVE"
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 0
+    set_if_w /dev/cpuctl/top-app/cpu.uclamp.min 0
+    set_if_w /dev/cpuctl/foreground/cpu.uclamp.min 0
+    set_if_w /proc/sys/walt/sched_boost 0
+    [ -n "$GPU_DIR" ] && set_if_w "$GPU_DIR/min_freq" "$GPU_MIN_FREQ"
+    echo "powersave" > "$MODEF"
+    echo "[edgenode_perf] applied: powersave"
+    ;;
+  status|*)
+    echo "mode=$(cat "$MODEF" 2>/dev/null || echo daily) throttled=$([ -f "$THROTTLEF" ] && echo 1 || echo 0)"
+    [ -n "$PRIME_POLICY" ] && echo "prime_max=$(cat "$PRIME_POLICY/scaling_max_freq" 2>/dev/null)"
+    [ -n "$GPU_DIR" ] && echo "gpu_cur=$(cat "$GPU_DIR/cur_freq" 2>/dev/null)"
+    ;;
+esac
