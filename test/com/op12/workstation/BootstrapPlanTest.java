@@ -6,6 +6,8 @@ import com.op12.workstation.domain.BootstrapPlan.MirrorMode;
 import com.op12.workstation.domain.BootstrapPlan.PreflightReport;
 import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.BootstrapPlan.StackMode;
+import com.op12.workstation.domain.ReleaseChecker;
+import com.op12.workstation.domain.ReleaseChecker.ReleaseInfo;
 import java.util.List;
 import java.util.Map;
 
@@ -69,6 +71,25 @@ public final class BootstrapPlanTest {
             TestRunner.assertEquals(RuntimeLocator.SHIZUKU_CTL, RuntimeLocator.ctlBin(), "shizukuCtl");
             TestRunner.assertEquals(RuntimeLocator.SHIZUKU_PROBE, RuntimeLocator.probeBin(), "shizukuProbe");
             RuntimeLocator.setDetected(StackMode.LEGACY_OP12);
+        });
+
+        TestRunner.run("ReleaseChecker parses GitHub latest release JSON, SHA-256 digest, and SemVer order", () -> {
+            TestRunner.assertTrue(ReleaseChecker.isNewer("v4.2.0", "4.1.0"), "minorNewer");
+            TestRunner.assertTrue(ReleaseChecker.isNewer("v4.10.0", "4.2.0"), "doubleDigitMinor");
+            TestRunner.assertFalse(ReleaseChecker.isNewer("v4.2.0", "4.2.0"), "equalVersion");
+            TestRunner.assertFalse(ReleaseChecker.isNewer("v4.1.9", "4.2.0"), "olderVersion");
+
+            String json = "{\"tag_name\":\"v4.3.0\",\"html_url\":\"https://github.com/AbsoluteBelial/EdgeNode/releases/tag/v4.3.0\","
+                    + "\"body\":\"Adds OTA updates\\n- SHA256 check\","
+                    + "\"assets\":[{\"name\":\"edgenode-console.apk\","
+                    + "\"digest\":\"sha256:c5c80b40093bf3fc0d28dae7699668d258f89f2a40dd3a67dc4c22e357fe9429\","
+                    + "\"browser_download_url\":\"https://github.com/AbsoluteBelial/EdgeNode/releases/download/v4.3.0/edgenode-console.apk\"}]}";
+            ReleaseInfo info = ReleaseChecker.parseLatestRelease(json, "4.2.0");
+            TestRunner.assertTrue(info.updateAvailable, "updateAvailable");
+            TestRunner.assertEquals("v4.3.0", info.tagName, "tagName");
+            TestRunner.assertTrue(info.apkUrl.endsWith("edgenode-console.apk"), "apkUrl");
+            TestRunner.assertEquals("c5c80b40093bf3fc0d28dae7699668d258f89f2a40dd3a67dc4c22e357fe9429", info.sha256, "sha256");
+            TestRunner.assertEquals("Adds OTA updates", info.summary, "summary");
         });
     }
 }

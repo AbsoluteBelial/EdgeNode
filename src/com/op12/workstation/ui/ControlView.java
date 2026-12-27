@@ -10,6 +10,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
+import com.op12.workstation.domain.ReleaseChecker.ReleaseInfo;
 import com.op12.workstation.model.TelemetrySnapshot;
 import com.op12.workstation.util.I18n;
 import java.util.List;
@@ -20,12 +21,13 @@ import java.util.function.Consumer;
 public final class ControlView extends ScrollView {
     private static final String[] MODES = {"daily", "workstation", "powersave"};
 
-    private final TextView secPerf, secMaint, secDiag, secPref, secLog;
+    private final TextView secPerf, secMaint, secDiag, secPref, secLog, secAbout;
     private final TextView[] modeButtons = new TextView[3];
     private final TextView[] langButtons = new TextView[2];
     private final TextView txtScheduleMeta, btnUnlock, txtPrivilege, btnOpenApatch, txtLogs;
     private final TextView btnUsb, btnFileshare, btnSshd, btnSync, btnAuto, btnCopyId;
     private final TextView btnDoctor, btnTop, btnExportDiag, btnDeployCenter;
+    private final TextView txtAboutMeta, txtUpdateStatus, btnCheckUpdate, btnOpenGithub;
     private final LinearLayout diagOutputCard;
     private final TextView txtDiagTitle, btnCopyDiag, btnHideDiag, txtDiagBody;
     private final TextView[] shellActionBtns;
@@ -35,6 +37,9 @@ public final class ControlView extends ScrollView {
     private boolean shizukuAlive = false;
     private boolean fileshareActive = false;
     private String lastMode = "";
+    private String appVersion = "";
+    private ReleaseInfo pendingRelease = null;
+    private boolean updateBusy = false;
 
     public ControlView(Context ctx, BiConsumer<String, String> onAction, Consumer<I18n.Lang> onLangSelect) {
         super(ctx);
@@ -200,6 +205,36 @@ public final class ControlView extends ScrollView {
         logCard.addView(txtLogs);
         root.addView(logCard);
 
+        // 6. About & GitHub OTA Updates Card
+        secAbout = DesignSystem.sectionLabel(ctx, "");
+        root.addView(secAbout);
+        LinearLayout aboutCard = DesignSystem.card(ctx, 16, 12);
+        txtAboutMeta = DesignSystem.mono(ctx, "EdgeNode · MIT · AbsoluteBelial/EdgeNode", 12f, DesignSystem.TEXT_PRIMARY, true);
+        aboutCard.addView(txtAboutMeta);
+
+        txtUpdateStatus = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.TEXT_SECONDARY, false);
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uLp.topMargin = DesignSystem.dp(ctx, 5);
+        uLp.bottomMargin = DesignSystem.dp(ctx, 12);
+        aboutCard.addView(txtUpdateStatus, uLp);
+
+        btnCheckUpdate = DesignSystem.btn(ctx, "", false);
+        btnCheckUpdate.setOnClickListener(v -> {
+            if (updateBusy) return;
+            if (pendingRelease != null && pendingRelease.updateAvailable) {
+                onAction.accept("ui:install-update", pendingRelease.tagName);
+            } else {
+                onAction.accept("ui:check-update", "Check Update");
+            }
+        });
+        btnOpenGithub = DesignSystem.btn(ctx, "", false);
+        btnOpenGithub.setBackground(DesignSystem.box(ctx, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, DesignSystem.CONTROL_RADIUS_DP, 1));
+        btnOpenGithub.setTextColor(DesignSystem.ACCENT);
+        btnOpenGithub.setOnClickListener(v -> onAction.accept("ui:open-github", "GitHub"));
+        aboutCard.addView(DesignSystem.twoColRow(ctx, btnCheckUpdate, btnOpenGithub, 0));
+        root.addView(aboutCard);
+
         addView(root);
         applyLanguage();
         applyPrivilegeEnabled();
@@ -211,6 +246,7 @@ public final class ControlView extends ScrollView {
         secDiag.setText(I18n.t("实时巡检与诊断", "INSPECTOR & DIAGNOSTICS"));
         secPref.setText(I18n.t("界面语言", "INTERFACE LANGUAGE"));
         secLog.setText(I18n.t("权限与审计记录", "PRIVILEGE & ACTIVITY"));
+        secAbout.setText(I18n.t("关于与版本更新", "ABOUT & UPDATES"));
 
         for (int i = 0; i < 3; i++) modeButtons[i].setText(I18n.perfMode(MODES[i]));
         btnUnlock.setText(I18n.t("恢复自动", "Auto"));
@@ -227,8 +263,67 @@ public final class ControlView extends ScrollView {
         btnCopyDiag.setText(I18n.t("复制", "Copy"));
         btnHideDiag.setText(I18n.t("隐藏", "Hide"));
         btnOpenApatch.setText(I18n.t("打开 APatch", "Open APatch"));
+        btnOpenGithub.setText(I18n.t("GitHub 仓库", "GitHub Repo"));
+        refreshAboutCard();
         updateLangHighlight();
         updatePrivilegeLabel();
+    }
+
+    public void setAppVersion(String version) {
+        this.appVersion = version == null ? "" : version;
+        refreshAboutCard();
+    }
+
+    public void setUpdateChecking() {
+        this.updateBusy = true;
+        txtUpdateStatus.setText(I18n.t("正在检查 GitHub 最新版本...", "Checking GitHub Releases..."));
+        txtUpdateStatus.setTextColor(DesignSystem.ACCENT);
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setAlpha(0.55f);
+    }
+
+    public void setUpdateProgress(int pct) {
+        this.updateBusy = true;
+        txtUpdateStatus.setText(I18n.t("正在下载更新包并校验 SHA-256: ", "Downloading & verifying SHA-256: ") + pct + "%");
+        txtUpdateStatus.setTextColor(DesignSystem.ACCENT);
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setAlpha(0.55f);
+    }
+
+    public void setUpdateResult(ReleaseInfo info, String errorMsg) {
+        this.updateBusy = false;
+        btnCheckUpdate.setEnabled(true);
+        btnCheckUpdate.setAlpha(1f);
+        if (errorMsg != null && !errorMsg.isEmpty()) {
+            txtUpdateStatus.setText(I18n.t("检查失败: ", "Check failed: ") + errorMsg);
+            txtUpdateStatus.setTextColor(DesignSystem.WARN);
+            return;
+        }
+        this.pendingRelease = info;
+        refreshAboutCard();
+    }
+
+    private void refreshAboutCard() {
+        String verLabel = appVersion.isEmpty() ? "" : (" v" + appVersion);
+        txtAboutMeta.setText("EdgeNode" + verLabel + "  ·  MIT  ·  AbsoluteBelial/EdgeNode");
+        if (updateBusy) return;
+        if (pendingRelease != null && pendingRelease.updateAvailable) {
+            String note = pendingRelease.summary.isEmpty() ? "" : (" · " + pendingRelease.summary);
+            txtUpdateStatus.setText(I18n.t("发现新版本 ", "New release ") + pendingRelease.tagName + note);
+            txtUpdateStatus.setTextColor(DesignSystem.OK);
+            btnCheckUpdate.setText(I18n.t("下载并安装 " + pendingRelease.tagName, "Update to " + pendingRelease.tagName));
+            btnCheckUpdate.setBackground(DesignSystem.box(getContext(), DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT, DesignSystem.CONTROL_RADIUS_DP, 1));
+        } else if (pendingRelease != null && !pendingRelease.tagName.isEmpty()) {
+            txtUpdateStatus.setText(I18n.t("当前已是最新版本 (" + pendingRelease.tagName + ")", "Up to date (" + pendingRelease.tagName + ")"));
+            txtUpdateStatus.setTextColor(DesignSystem.TEXT_SECONDARY);
+            btnCheckUpdate.setText(I18n.t("检查更新", "Check Update"));
+            btnCheckUpdate.setBackground(DesignSystem.box(getContext(), DesignSystem.SURFACE_ELEVATED, DesignSystem.BORDER_SUBTLE, DesignSystem.CONTROL_RADIUS_DP, 1));
+        } else {
+            txtUpdateStatus.setText(I18n.t("同步 GitHub Releases 获取新版本与校验安装包", "Fetch verified APK updates from GitHub Releases"));
+            txtUpdateStatus.setTextColor(DesignSystem.TEXT_SECONDARY);
+            btnCheckUpdate.setText(I18n.t("检查更新", "Check Update"));
+            btnCheckUpdate.setBackground(DesignSystem.box(getContext(), DesignSystem.SURFACE_ELEVATED, DesignSystem.BORDER_SUBTLE, DesignSystem.CONTROL_RADIUS_DP, 1));
+        }
     }
 
     public void showDiagRunning(String label) {

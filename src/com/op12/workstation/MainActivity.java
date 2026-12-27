@@ -21,6 +21,7 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import com.op12.workstation.controller.MonitorController;
+import com.op12.workstation.data.AppUpdater;
 import com.op12.workstation.data.ProvisioningEngine;
 import com.op12.workstation.domain.BootstrapPlan;
 import com.op12.workstation.domain.BootstrapPlan.DeployOptions;
@@ -30,6 +31,8 @@ import com.op12.workstation.domain.BootstrapPlan.StackMode;
 import com.op12.workstation.domain.BootstrapPlan.StepId;
 import com.op12.workstation.domain.BootstrapPlan.StepStatus;
 import com.op12.workstation.domain.DiagnosticsFormatter;
+import com.op12.workstation.domain.ReleaseChecker;
+import com.op12.workstation.domain.ReleaseChecker.ReleaseInfo;
 import com.op12.workstation.model.ServiceGuide.EntryAction;
 import com.op12.workstation.model.TelemetrySnapshot;
 import com.op12.workstation.shizuku.ShizukuBridge;
@@ -54,6 +57,8 @@ public final class MainActivity extends Activity implements MonitorController.Li
     private static final String KEY_INTERVAL = "interval_idx";
     private static final String KEY_HIST = "debian_hist";
     private static final String KEY_SNIPPETS = "debian_snippets";
+    private static final String KEY_LAST_UPDATE_MS = "last_update_check_ms";
+    private static final long AUTO_UPDATE_INTERVAL_MS = 6L * 3600L * 1000L;
     private static final int MAX_HIST = 5;
     private static final int MAX_SNIPPETS = 8;
 
@@ -61,6 +66,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
     private MonitorController controller;
     private ProvisioningEngine provisioning;
     private final ExecutorService deployExecutor = Executors.newSingleThreadExecutor();
+    private ReleaseInfo latestRelease = null;
     private FrameLayout outerRoot;
     private LinearLayout mainShell;
     private TextView txtHeaderTitle, txtHeaderSub, btnLang, btnInterval, btnRefresh;
@@ -85,6 +91,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
         controller.setInitialIntervalIdx(prefs.getInt(KEY_INTERVAL, 1));
         provisioning = new ProvisioningEngine(this, controller.getRepository());
         setContentView(buildRootContainer());
+        controlView.setAppVersion(AppUpdater.currentVersion(this));
         detailView.setPinnedSnippets(loadStringList(KEY_SNIPPETS));
         detailView.setCommandHistory(loadStringList(KEY_HIST));
         registerBackNavigation();
@@ -94,6 +101,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
         }));
         controller.probePrivilege();
         runPreflightAsync(true);
+        maybeAutoCheckUpdate();
     }
 
     @Override
@@ -445,6 +453,19 @@ public final class MainActivity extends Activity implements MonitorController.Li
             openDeployWizard();
             return;
         }
+        if ("ui:check-update".equals(actionKey)) {
+            checkUpdateAsync(false);
+            return;
+        }
+        if ("ui:install-update".equals(actionKey)) {
+            downloadAndInstallUpdateAsync();
+            return;
+        }
+        if ("ui:open-github".equals(actionKey)) {
+            openUrl(latestRelease != null && latestRelease.updateAvailable
+                    ? latestRelease.htmlUrl : ReleaseChecker.REPO_URL);
+            return;
+        }
         if (actionKey.startsWith("diag:")) {
             String realKey = actionKey.substring(5);
             controlView.showDiagRunning(label);
@@ -549,6 +570,70 @@ public final class MainActivity extends Activity implements MonitorController.Li
         } else {
             Toast.makeText(this, I18n.t("请安装并启动 Shizuku 或 APatch / Magisk", "Install & start Shizuku or APatch/Magisk"), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void maybeAutoCheckUpdate() {
+        long last = prefs.getLong(KEY_LAST_UPDATE_MS, 0L);
+        if (System.currentTimeMillis() - last >= AUTO_UPDATE_INTERVAL_MS) {
+            checkUpdateAsync(true);
+        }
+    }
+
+    private void checkUpdateAsync(boolean silent) {
+        if (!silent) controlView.setUpdateChecking();
+        deployExecutor.execute(() -> {
+            try {
+                ReleaseInfo info = AppUpdater.checkLatest(MainActivity.this);
+                prefs.edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply();
+                runOnUiThread(() -> {
+                    latestRelease = info;
+                    controlView.setUpdateResult(info, null);
+                    if (info.updateAvailable) {
+                        controller.recordLocalLog(I18n.t("发现新版本: ", "Update available: ") + info.tagName);
+                        if (!silent) {
+                            Toast.makeText(MainActivity.this,
+                                    I18n.t("发现新版本 " + info.tagName + "，可点击下载安装",
+                                            "New release " + info.tagName + " available"),
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (!silent) {
+                        Toast.makeText(MainActivity.this,
+                                I18n.t("当前已是最新版本", "Already up to date"), Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception ex) {
+                if (!silent) {
+                    String err = ex.getMessage() != null ? ex.getMessage() : "Network error";
+                    runOnUiThread(() -> controlView.setUpdateResult(null, err));
+                }
+            }
+        });
+    }
+
+    private void downloadAndInstallUpdateAsync() {
+        ReleaseInfo target = latestRelease;
+        if (target == null || target.apkUrl.isEmpty()) {
+            openUrl(ReleaseChecker.RELEASES_PAGE);
+            return;
+        }
+        controlView.setUpdateProgress(0);
+        deployExecutor.execute(() -> {
+            try {
+                AppUpdater.downloadAndVerify(MainActivity.this, target,
+                        pct -> runOnUiThread(() -> controlView.setUpdateProgress(pct)));
+                runOnUiThread(() -> {
+                    controlView.setUpdateResult(target, null);
+                    controller.recordLocalLog(I18n.t("更新包校验通过，拉起安装: ", "Verified APK; installing: ") + target.tagName);
+                    AppUpdater.launchInstaller(MainActivity.this);
+                });
+            } catch (Exception ex) {
+                String err = ex.getMessage() != null ? ex.getMessage() : "Download failed";
+                runOnUiThread(() -> {
+                    controlView.setUpdateResult(null, err);
+                    Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show();
+                });
+            }
+        });
     }
 
     private void openDeployWizard() {
