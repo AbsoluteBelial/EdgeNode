@@ -3,6 +3,7 @@ package com.op12.workstation.ui;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,6 +26,10 @@ public final class ServicesView extends ScrollView {
         void onOpenService(String serviceId);
         void onInlineAction(String actionKey, String label);
     }
+
+    private static final int ROW_MIN_HEIGHT_DP = 56;
+    // SPACE_4 (16) left pad + DOT_DP (8) + SPACE_3 (12) gap = 36dp exact text alignment
+    private static final int DIVIDER_INSET_DP = DesignSystem.SPACE_4 + DesignSystem.DOT_DP + DesignSystem.SPACE_3;
 
     private static final class RowHolder {
         final View rowView;
@@ -63,7 +68,7 @@ public final class ServicesView extends ScrollView {
     private final List<RowHolder> orderedHolders = new ArrayList<>(12);
     private boolean skeletonBuilt = false;
     private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
-    private int filterMode = 0; // 0=All, 1=Running/Active, 2=Idle/Stopped/Alert/Deferred
+    private int filterMode = 0;
 
     public ServicesView(Context ctx, Callbacks callbacks) {
         super(ctx);
@@ -71,28 +76,20 @@ public final class ServicesView extends ScrollView {
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
 
-        activeFilterBg = DesignSystem.box(ctx, DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT, 8, 1);
+        activeFilterBg = DesignSystem.activeSegmentBg(ctx);
 
         content = DesignSystem.col(ctx);
-        int g = DesignSystem.dp(ctx, DesignSystem.GUTTER_DP);
-        content.setPadding(g, DesignSystem.dp(ctx, 8), g, DesignSystem.dp(ctx, 20));
 
-        // Compact 3-segment status filter strip (Cockpit-inspired instant triage)
-        LinearLayout filterTrack = DesignSystem.row(ctx);
-        filterTrack.setBackground(DesignSystem.box(ctx, DesignSystem.SURFACE, DesignSystem.HAIRLINE, DesignSystem.CONTROL_RADIUS_DP, 1));
-        int sp = DesignSystem.dp(ctx, 4);
-        filterTrack.setPadding(sp, sp, sp, sp);
+        // Unified 3-segment status filter strip
+        LinearLayout filterTrack = DesignSystem.segmentTrack(ctx);
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp.bottomMargin = DesignSystem.dp(ctx, 12);
+        fLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
         filterTrack.setLayoutParams(fLp);
 
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            TextView b = DesignSystem.tv(ctx, "", 12f, DesignSystem.TEXT_SECONDARY, false);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(0, DesignSystem.dp(ctx, 7), 0, DesignSystem.dp(ctx, 7));
-            Motion.attachPress(b);
+            TextView b = DesignSystem.segmentBtn(ctx, true);
             b.setOnClickListener(v -> {
                 if (filterMode != idx) {
                     filterMode = idx;
@@ -105,9 +102,14 @@ public final class ServicesView extends ScrollView {
         }
         content.addView(filterTrack);
 
-        addView(content);
+        addView(DesignSystem.maxWidthContainer(ctx, content, DesignSystem.MAX_WIDTH_DASHBOARD_DP));
+        applyResponsiveLayout();
         applyLanguage();
         updateFilterStyle();
+    }
+
+    public void applyResponsiveLayout() {
+        DesignSystem.applyPagePadding(content);
     }
 
     public void setPrivilegeMode(PrivilegeMode mode) {
@@ -175,14 +177,14 @@ public final class ServicesView extends ScrollView {
             groupHeaders.put(group, hdr);
             content.addView(hdr);
 
-            LinearLayout groupCard = DesignSystem.card(ctx, 0, 14);
+            LinearLayout groupCard = DesignSystem.cardFlat(ctx, DesignSystem.SPACE_6);
             groupCards.put(group, groupCard);
             boolean first = true;
             for (ServiceItem item : items) {
                 if (item.group != group) continue;
                 View divider = null;
                 if (!first) {
-                    divider = DesignSystem.hairline(ctx, 34);
+                    divider = DesignSystem.hairline(ctx, DIVIDER_INSET_DP);
                     groupCard.addView(divider);
                 }
                 groupCard.addView(createRow(ctx, item, divider));
@@ -195,8 +197,10 @@ public final class ServicesView extends ScrollView {
     private View createRow(Context ctx, ServiceItem item, View dividerBefore) {
         LinearLayout row = DesignSystem.row(ctx);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int hPad = DesignSystem.dp(ctx, 14);
-        int vPad = DesignSystem.dp(ctx, 13);
+        row.setMinimumHeight(DesignSystem.dp(ctx, ROW_MIN_HEIGHT_DP));
+        row.setFocusable(true);
+        int hPad = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
+        int vPad = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         row.setPadding(hPad, vPad, hPad, vPad);
         Motion.attachPress(row);
         row.setOnClickListener(v -> callbacks.onOpenService(item.id));
@@ -204,39 +208,48 @@ public final class ServicesView extends ScrollView {
         GradientDrawable dotBg = DesignSystem.dotBox(DesignSystem.TEXT_TERTIARY);
         View dot = new View(ctx);
         dot.setBackground(dotBg);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 8));
-        dLp.rightMargin = DesignSystem.dp(ctx, 11);
+        dot.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                DesignSystem.dp(ctx, DesignSystem.DOT_DP), DesignSystem.dp(ctx, DesignSystem.DOT_DP));
+        dLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         row.addView(dot, dLp);
 
         LinearLayout mid = DesignSystem.col(ctx);
-        TextView name = DesignSystem.tv(ctx, item.name, 13.5f, DesignSystem.TEXT_PRIMARY, true);
-        TextView summary = DesignSystem.tv(ctx, item.summary, 11f, DesignSystem.TEXT_SECONDARY, false);
+        TextView name = DesignSystem.tv(ctx, item.name,
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        TextView summary = DesignSystem.tv(ctx, item.summary,
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, false);
+        summary.setMaxLines(2);
+        summary.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sLp.topMargin = DesignSystem.dp(ctx, 2);
+        sLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
         mid.addView(name);
         mid.addView(summary, sLp);
         row.addView(mid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView status = DesignSystem.tv(ctx, item.statusLabel, 11.5f, DesignSystem.TEXT_SECONDARY, true);
+        TextView status = DesignSystem.tv(ctx, item.statusLabel,
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, true);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.leftMargin = DesignSystem.dp(ctx, 6);
+        stLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         row.addView(status, stLp);
 
-        TextView quickBtn = DesignSystem.chip(ctx, "", DesignSystem.ACCENT,
-                DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
-        quickBtn.setTextSize(11f);
-        quickBtn.setPadding(DesignSystem.dp(ctx, 9), DesignSystem.dp(ctx, 4), DesignSystem.dp(ctx, 9), DesignSystem.dp(ctx, 4));
+        TextView quickBtn = DesignSystem.chip(ctx, "",
+                DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qLp.leftMargin = DesignSystem.dp(ctx, 8);
+        qLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         row.addView(quickBtn, qLp);
 
-        TextView chevron = DesignSystem.tv(ctx, "›", 17f, DesignSystem.TEXT_TERTIARY, false);
+        TextView chevron = DesignSystem.tv(ctx, "›",
+                DesignSystem.TYPE_H2, DesignSystem.LH_H2, DesignSystem.TEXT_TERTIARY, false);
+        chevron.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.leftMargin = DesignSystem.dp(ctx, 6);
+        cLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         row.addView(chevron, cLp);
 
         RowHolder holder = new RowHolder(row, dividerBefore, item.group, dotBg, name, summary, status, quickBtn);
@@ -253,6 +266,7 @@ public final class ServicesView extends ScrollView {
     private void updateFilterStyle() {
         for (int i = 0; i < 3; i++) {
             boolean active = i == filterMode;
+            filterBtns[i].setSelected(active);
             filterBtns[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_SECONDARY);
             filterBtns[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             filterBtns[i].setBackground(active ? activeFilterBg : null);
@@ -295,7 +309,6 @@ public final class ServicesView extends ScrollView {
         boolean enabled = !needsPriv
                 || privilegeMode.hasRoot()
                 || (privilegeMode.hasShell() && !BootstrapPlan.requiresRootOnly(h.boundActionKey));
-        h.quickBtn.setEnabled(enabled);
-        h.quickBtn.setAlpha(enabled ? 1f : 0.42f);
+        DesignSystem.setEnabledVisual(h.quickBtn, enabled);
     }
 }

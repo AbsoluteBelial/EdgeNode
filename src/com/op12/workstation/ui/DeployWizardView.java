@@ -3,7 +3,7 @@ package com.op12.workstation.ui;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,7 +20,9 @@ import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.BootstrapPlan.StackMode;
 import com.op12.workstation.domain.BootstrapPlan.StepId;
 import com.op12.workstation.domain.BootstrapPlan.StepStatus;
+import com.op12.workstation.ui.DesignSystem.ButtonVariant;
 import com.op12.workstation.util.I18n;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +52,8 @@ public final class DeployWizardView extends LinearLayout {
     }
 
     private final Callbacks callbacks;
-    private final LinearLayout topBar;
+    private final LinearLayout topBar, body, toggleGrid;
+    private final LinearLayout[] responsiveCards;
     private final ScrollView scroll;
     private final TextView btnBack, txtTitle, txtStackBadge;
     private final TextView secPre, txtPreArch, txtPreRoot, txtPreDisk, txtPreCompanions, txtPreHw;
@@ -73,6 +76,7 @@ public final class DeployWizardView extends LinearLayout {
     private boolean optTermux = true;
     private boolean running = false;
     private boolean uninstallArmed = false;
+    private int lastTopInsetPx = 0;
     private PreflightReport lastReport = null;
 
     public DeployWizardView(Context ctx, Callbacks callbacks) {
@@ -80,62 +84,74 @@ public final class DeployWizardView extends LinearLayout {
         this.callbacks = callbacks;
         setOrientation(VERTICAL);
         setBackgroundColor(DesignSystem.BG);
-        activeSegBg = DesignSystem.box(ctx, DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT, 8, 1);
+        activeSegBg = DesignSystem.activeSegmentBg(ctx);
 
         // Top Bar
         topBar = DesignSystem.row(ctx);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        int g = DesignSystem.dp(ctx, DesignSystem.GUTTER_DP);
-        topBar.setPadding(g, DesignSystem.dp(ctx, 12), g, DesignSystem.dp(ctx, 10));
+        DesignSystem.applyTopBarPadding(topBar, 0);
 
-        btnBack = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
+        btnBack = DesignSystem.chip(ctx, "",
+                DesignSystem.ACCENT, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
         btnBack.setOnClickListener(v -> callbacks.onBack());
         LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.rightMargin = DesignSystem.dp(ctx, 12);
+        bLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         topBar.addView(btnBack, bLp);
 
-        txtTitle = DesignSystem.tv(ctx, "", 16f, DesignSystem.TEXT_PRIMARY, true);
+        txtTitle = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_H2, DesignSystem.LH_H2, DesignSystem.TEXT_PRIMARY, true);
+        txtTitle.setSingleLine(true);
+        txtTitle.setEllipsize(TextUtils.TruncateAt.END);
         topBar.addView(txtTitle, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        txtStackBadge = DesignSystem.chip(ctx, "--", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
-        topBar.addView(txtStackBadge);
-        addView(topBar);
-        addView(DesignSystem.hairline(ctx, 0));
+        txtStackBadge = DesignSystem.chip(ctx, "--",
+                DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
+        LayoutParams sbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+        topBar.addView(txtStackBadge, sbLp);
+        addView(DesignSystem.maxWidthContainer(ctx, topBar, DesignSystem.MAX_WIDTH_FORM_DP));
+        addView(DesignSystem.hairline(ctx, DesignSystem.SPACE_0));
 
         scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
 
-        LinearLayout body = DesignSystem.col(ctx);
-        body.setPadding(g, DesignSystem.dp(ctx, 12), g, DesignSystem.dp(ctx, 28));
+        body = DesignSystem.col(ctx);
 
         // 1. Pre-flight Card
         secPre = DesignSystem.sectionLabel(ctx, "");
         body.addView(secPre);
-        LinearLayout preCard = DesignSystem.card(ctx, 14, 14);
-        txtPreArch = DesignSystem.mono(ctx, "--", 12f, DesignSystem.TEXT_PRIMARY, true);
-        txtPreRoot = DesignSystem.mono(ctx, "--", 12f, DesignSystem.TEXT_SECONDARY, true);
-        txtPreDisk = DesignSystem.mono(ctx, "--", 12f, DesignSystem.TEXT_SECONDARY, false);
-        txtPreCompanions = DesignSystem.tv(ctx, "--", 11.5f, DesignSystem.TEXT_SECONDARY, false);
-        txtPreHw = DesignSystem.mono(ctx, "", 11f, DesignSystem.ACCENT, false);
+        LinearLayout preCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
+        txtPreArch = DesignSystem.mono(ctx, "--",
+                DesignSystem.TYPE_CODE, DesignSystem.LH_CODE, DesignSystem.TEXT_PRIMARY, true);
+        txtPreRoot = DesignSystem.mono(ctx, "--",
+                DesignSystem.TYPE_CODE, DesignSystem.LH_CODE, DesignSystem.TEXT_SECONDARY, true);
+        txtPreDisk = DesignSystem.mono(ctx, "--",
+                DesignSystem.TYPE_CODE, DesignSystem.LH_CODE, DesignSystem.TEXT_SECONDARY, false);
+        txtPreCompanions = DesignSystem.tv(ctx, "--",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, false);
+        txtPreHw = DesignSystem.mono(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.ACCENT, false);
 
         preCard.addView(txtPreArch);
-        preCard.addView(withTop(ctx, txtPreRoot, 4));
-        preCard.addView(withTop(ctx, txtPreDisk, 4));
-        preCard.addView(withTop(ctx, txtPreCompanions, 6));
-        preCard.addView(withTop(ctx, txtPreHw, 4));
+        preCard.addView(withTop(ctx, txtPreRoot, DesignSystem.SPACE_1));
+        preCard.addView(withTop(ctx, txtPreDisk, DesignSystem.SPACE_1));
+        preCard.addView(withTop(ctx, txtPreCompanions, DesignSystem.SPACE_2));
+        preCard.addView(withTop(ctx, txtPreHw, DesignSystem.SPACE_1));
 
         LinearLayout preActions = DesignSystem.row(ctx);
         LayoutParams paLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        paLp.topMargin = DesignSystem.dp(ctx, 10);
+        paLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         preActions.setLayoutParams(paLp);
-        btnRecheck = DesignSystem.chip(ctx, "", DesignSystem.TEXT_PRIMARY, DesignSystem.SURFACE_ELEVATED, DesignSystem.BORDER_SUBTLE);
+        btnRecheck = DesignSystem.chip(ctx, "",
+                DesignSystem.TEXT_PRIMARY, DesignSystem.SURFACE_ELEVATED, DesignSystem.BORDER_SUBTLE);
         btnRecheck.setOnClickListener(v -> callbacks.onRunPreflight());
         LayoutParams rLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rLp.rightMargin = DesignSystem.dp(ctx, 8);
+        rLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         preActions.addView(btnRecheck, rLp);
 
-        btnOpenApatch = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
+        btnOpenApatch = DesignSystem.chip(ctx, "",
+                DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         btnOpenApatch.setVisibility(GONE);
         btnOpenApatch.setOnClickListener(v -> callbacks.onAuthorizePrivilege());
         preActions.addView(btnOpenApatch);
@@ -145,21 +161,16 @@ public final class DeployWizardView extends LinearLayout {
         // 2. Module & Mirror Configuration Card
         secCfg = DesignSystem.sectionLabel(ctx, "");
         body.addView(secCfg);
-        LinearLayout cfgCard = DesignSystem.card(ctx, 14, 14);
+        LinearLayout cfgCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
 
-        lblMirror = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.TEXT_TERTIARY, true);
+        lblMirror = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, true);
         cfgCard.addView(lblMirror);
-        LinearLayout mTrack = DesignSystem.row(ctx);
-        mTrack.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.HAIRLINE, DesignSystem.CONTROL_RADIUS_DP, 1));
-        int sp = DesignSystem.dp(ctx, 4);
-        mTrack.setPadding(sp, sp, sp, sp);
+        LinearLayout mTrack = DesignSystem.segmentTrack(ctx);
         MirrorMode[] modes = MirrorMode.values();
         for (int i = 0; i < 4; i++) {
             final MirrorMode mm = modes[i];
-            TextView b = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.TEXT_SECONDARY, false);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(0, DesignSystem.dp(ctx, 8), 0, DesignSystem.dp(ctx, 8));
-            Motion.attachPress(b);
+            TextView b = DesignSystem.segmentBtn(ctx, true);
             b.setOnClickListener(v -> {
                 if (!running) {
                     selectedMirror = mm;
@@ -169,49 +180,41 @@ public final class DeployWizardView extends LinearLayout {
             mirrorBtns[i] = b;
             mTrack.addView(b, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
-        cfgCard.addView(withTop(ctx, mTrack, 6));
+        cfgCard.addView(withTop(ctx, mTrack, DesignSystem.SPACE_2));
 
         togSyncthing = createToggleChip(ctx, () -> { optSyncthing = !optSyncthing; updateToggleStyles(); });
         togDebian = createToggleChip(ctx, () -> { optDebian = !optDebian; updateToggleStyles(); });
         togFileshare = createToggleChip(ctx, () -> { optFileshare = !optFileshare; updateToggleStyles(); });
         togTermux = createToggleChip(ctx, () -> { optTermux = !optTermux; updateToggleStyles(); });
 
-        LinearLayout tgRow1 = DesignSystem.twoColRow(ctx, togSyncthing, togDebian, 8);
-        ((LayoutParams) tgRow1.getLayoutParams()).topMargin = DesignSystem.dp(ctx, 12);
-        cfgCard.addView(tgRow1);
-        cfgCard.addView(DesignSystem.twoColRow(ctx, togFileshare, togTermux, 12));
+        toggleGrid = DesignSystem.col(ctx);
+        LayoutParams tgLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tgLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
+        tgLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
+        cfgCard.addView(toggleGrid, tgLp);
 
-        lblSsh = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.TEXT_TERTIARY, true);
+        lblSsh = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, true);
         cfgCard.addView(lblSsh);
         LinearLayout sshRow = DesignSystem.row(ctx);
         sshRow.setGravity(Gravity.CENTER_VERTICAL);
-        inputSshKey = new EditText(ctx);
-        inputSshKey.setHint("ssh-ed25519 AAAA... (optional)");
-        inputSshKey.setHintTextColor(DesignSystem.TEXT_TERTIARY);
-        inputSshKey.setTextColor(DesignSystem.TEXT_PRIMARY);
-        inputSshKey.setTextSize(11.5f);
-        inputSshKey.setTypeface(Typeface.MONOSPACE);
-        inputSshKey.setSingleLine(true);
-        inputSshKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        inputSshKey.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.BORDER_SUBTLE, 8, 1));
-        inputSshKey.setPadding(DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 8));
+        inputSshKey = DesignSystem.input(ctx, "ssh-ed25519 AAAA... (optional)", true);
         LayoutParams skLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        skLp.rightMargin = DesignSystem.dp(ctx, 8);
+        skLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         sshRow.addView(inputSshKey, skLp);
 
-        btnPasteKey = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
+        btnPasteKey = DesignSystem.btn(ctx, "", ButtonVariant.TINTED);
         btnPasteKey.setOnClickListener(v -> callbacks.onPasteSshKey(inputSshKey));
         sshRow.addView(btnPasteKey);
-        cfgCard.addView(withTop(ctx, sshRow, 6));
+        cfgCard.addView(withTop(ctx, sshRow, DesignSystem.SPACE_2));
         body.addView(cfgCard);
 
         // 3. Deployment Pipeline Card
         secPipe = DesignSystem.sectionLabel(ctx, "");
         body.addView(secPipe);
-        LinearLayout pipeCard = DesignSystem.card(ctx, 14, 14);
+        LinearLayout pipeCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
 
-        btnDeploy = DesignSystem.btn(ctx, "", true);
-        btnDeploy.setPadding(DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 13), DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 13));
+        btnDeploy = DesignSystem.btn(ctx, "", ButtonVariant.PRIMARY);
         btnDeploy.setOnClickListener(v -> {
             if (running) {
                 callbacks.onCancelDeploy();
@@ -232,22 +235,30 @@ public final class DeployWizardView extends LinearLayout {
         for (StepId id : BootstrapPlan.orderedSteps()) {
             LinearLayout row = DesignSystem.row(ctx);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, DesignSystem.dp(ctx, 5), 0, DesignSystem.dp(ctx, 5));
+            row.setMinimumHeight(DesignSystem.dp(ctx, DesignSystem.CONTROL_SM_DP));
+            row.setPadding(0, DesignSystem.dp(ctx, DesignSystem.SPACE_2), 0, DesignSystem.dp(ctx, DesignSystem.SPACE_2));
 
             GradientDrawable dotBg = DesignSystem.dotBox(DesignSystem.TEXT_TERTIARY);
             View dot = new View(ctx);
             dot.setBackground(dotBg);
-            LayoutParams dLp = new LayoutParams(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 8));
-            dLp.rightMargin = DesignSystem.dp(ctx, 10);
+            dot.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams dLp = new LayoutParams(
+                    DesignSystem.dp(ctx, DesignSystem.DOT_DP), DesignSystem.dp(ctx, DesignSystem.DOT_DP));
+            dLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
             row.addView(dot, dLp);
 
-            TextView title = DesignSystem.tv(ctx, id.title(), 12f, DesignSystem.TEXT_PRIMARY, false);
+            TextView title = DesignSystem.tv(ctx, id.title(),
+                    DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, false);
             row.addView(title, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView detail = DesignSystem.mono(ctx, "--", 10.5f, DesignSystem.TEXT_TERTIARY, false);
-            detail.setMaxWidth(DesignSystem.dp(ctx, 140));
+            TextView detail = DesignSystem.mono(ctx, "--",
+                    DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+            detail.setMaxWidth(DesignSystem.dp(ctx, 144));
             detail.setSingleLine(true);
-            row.addView(detail);
+            detail.setEllipsize(TextUtils.TruncateAt.END);
+            LayoutParams dtLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dtLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+            row.addView(detail, dtLp);
 
             stepRows.put(id, new StepRow(dotBg, title, detail));
             pipeCard.addView(row);
@@ -255,28 +266,24 @@ public final class DeployWizardView extends LinearLayout {
         body.addView(pipeCard);
 
         // 4. Live Log Card
-        LinearLayout logCard = DesignSystem.card(ctx, 14, 14);
+        LinearLayout logCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
         LinearLayout lHdr = DesignSystem.row(ctx);
         lHdr.setGravity(Gravity.CENTER_VERTICAL);
-        txtLogHdr = DesignSystem.tv(ctx, "", 12f, DesignSystem.ACCENT, true);
+        txtLogHdr = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.ACCENT, true);
         lHdr.addView(txtLogHdr, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        btnCopyLog = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.ACCENT, true);
+        btnCopyLog = DesignSystem.textAction(ctx, "", DesignSystem.ACCENT);
         btnCopyLog.setOnClickListener(v -> callbacks.onCopyLogs(logBuf.toString()));
         lHdr.addView(btnCopyLog);
         logCard.addView(lHdr);
 
-        txtLogs = DesignSystem.mono(ctx, "", 10.5f, DesignSystem.TEXT_SECONDARY, false);
-        txtLogs.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.HAIRLINE, 8, 1));
-        int p = DesignSystem.dp(ctx, 10);
-        txtLogs.setPadding(p, p, p, p);
-        txtLogs.setTextIsSelectable(true);
-        logCard.addView(withTop(ctx, txtLogs, 8));
+        txtLogs = DesignSystem.consoleBox(ctx);
+        txtLogs.setTextColor(DesignSystem.TEXT_SECONDARY);
+        logCard.addView(withTop(ctx, txtLogs, DesignSystem.SPACE_2));
         body.addView(logCard);
 
         // 5. Safe Uninstall Footer (2-tap confirm, preserves /sdcard/Workstation)
-        btnUninstall = DesignSystem.btn(ctx, "", false);
-        btnUninstall.setTextColor(DesignSystem.ERR);
-        btnUninstall.setBackground(DesignSystem.box(ctx, DesignSystem.SURFACE, DesignSystem.HAIRLINE, DesignSystem.CONTROL_RADIUS_DP, 1));
+        btnUninstall = DesignSystem.btn(ctx, "", ButtonVariant.DANGER);
         btnUninstall.setOnClickListener(v -> {
             if (running) return;
             if (!uninstallArmed) {
@@ -290,21 +297,38 @@ public final class DeployWizardView extends LinearLayout {
         });
         body.addView(btnUninstall);
 
-        scroll.addView(body);
+        responsiveCards = new LinearLayout[]{preCard, cfgCard, pipeCard, logCard};
+
+        scroll.addView(DesignSystem.maxWidthContainer(ctx, body, DesignSystem.MAX_WIDTH_FORM_DP));
         addView(scroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        applyResponsiveLayout();
         applyLanguage();
         updateMirrorStyle();
         updateToggleStyles();
     }
 
     public void applySystemTopInset(int topPx) {
-        int g = DesignSystem.dp(getContext(), DesignSystem.GUTTER_DP);
-        topBar.setPadding(g, topPx + DesignSystem.dp(getContext(), 12), g, DesignSystem.dp(getContext(), 10));
+        lastTopInsetPx = topPx;
+        DesignSystem.applyTopBarPadding(topBar, topPx);
+    }
+
+    public void applyResponsiveLayout() {
+        Context ctx = getContext();
+        DesignSystem.applyTopBarPadding(topBar, lastTopInsetPx);
+        DesignSystem.applyPagePadding(body);
+        int padPx = DesignSystem.dp(ctx, DesignSystem.cardPaddingDp(ctx));
+        for (LinearLayout c : responsiveCards) {
+            c.setPadding(padPx, padPx, padPx, padPx);
+        }
+        DesignSystem.populateAdaptiveGrid(ctx, toggleGrid,
+                Arrays.asList(togSyncthing, togDebian, togFileshare, togTermux),
+                2, 4, 4, DesignSystem.SPACE_2, DesignSystem.SPACE_2);
     }
 
     public void applyLanguage() {
         btnBack.setText(I18n.t("‹ 控制台", "‹ Console"));
+        btnBack.setContentDescription(I18n.t("返回控制台", "Back to console"));
         txtTitle.setText(I18n.t("一键部署中心", "Provisioning Center"));
         secPre.setText(I18n.t("1. 环境预检与硬件识别", "1. PRE-FLIGHT & HARDWARE"));
         secCfg.setText(I18n.t("2. 模块选择与源配置", "2. MODULES & MIRROR"));
@@ -366,8 +390,7 @@ public final class DeployWizardView extends LinearLayout {
     public void setRunning(boolean running) {
         this.running = running;
         updateDeployButton();
-        btnUninstall.setEnabled(!running);
-        btnUninstall.setAlpha(running ? 0.45f : 1f);
+        DesignSystem.setEnabledVisual(btnUninstall, !running);
     }
 
     public void updateStep(StepId id, StepStatus status, int overallPct, String detail) {
@@ -412,10 +435,11 @@ public final class DeployWizardView extends LinearLayout {
     private void updateDeployButton() {
         if (running) {
             btnDeploy.setText(I18n.t("部署进行中（点击取消）", "Deploying... (Tap to Cancel)"));
-            btnDeploy.setBackground(DesignSystem.box(getContext(), DesignSystem.SURFACE_ELEVATED, DesignSystem.WARN, DesignSystem.CONTROL_RADIUS_DP, 1));
+            btnDeploy.setBackground(DesignSystem.interactiveBox(getContext(),
+                    DesignSystem.SURFACE_ELEVATED, DesignSystem.SURFACE_PRESSED,
+                    DesignSystem.WARN, DesignSystem.RADIUS_MD));
             btnDeploy.setTextColor(DesignSystem.WARN);
-            btnDeploy.setEnabled(true);
-            btnDeploy.setAlpha(1f);
+            DesignSystem.setEnabledVisual(btnDeploy, true);
             return;
         }
         boolean ready = lastReport == null || lastReport.readyToDeploy();
@@ -430,10 +454,8 @@ public final class DeployWizardView extends LinearLayout {
                     ? I18n.t("增量部署 / 修复与升级全部服务", "Deploy / Repair & Upgrade Services")
                     : I18n.t("一键部署全部服务（全新初始化）", "One-Tap Deploy All Services"));
         }
-        btnDeploy.setBackground(DesignSystem.box(getContext(), DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT, DesignSystem.CONTROL_RADIUS_DP, 1));
-        btnDeploy.setTextColor(DesignSystem.TEXT_PRIMARY);
-        btnDeploy.setEnabled(ready);
-        btnDeploy.setAlpha(ready ? 1f : 0.45f);
+        DesignSystem.applyButtonStyle(btnDeploy, ButtonVariant.PRIMARY);
+        DesignSystem.setEnabledVisual(btnDeploy, ready);
     }
 
     private void updateUninstallLabel() {
@@ -446,6 +468,7 @@ public final class DeployWizardView extends LinearLayout {
         MirrorMode[] modes = MirrorMode.values();
         for (int i = 0; i < 4; i++) {
             boolean active = modes[i] == selectedMirror;
+            mirrorBtns[i].setSelected(active);
             mirrorBtns[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_SECONDARY);
             mirrorBtns[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             mirrorBtns[i].setBackground(active ? activeSegBg : null);
@@ -460,18 +483,26 @@ public final class DeployWizardView extends LinearLayout {
     }
 
     private void styleToggle(TextView tv, boolean on, String label) {
+        tv.setSelected(on);
         tv.setText((on ? "[ON] " : "[OFF] ") + label);
         tv.setTextColor(on ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_TERTIARY);
-        tv.setBackground(DesignSystem.box(getContext(),
+        tv.setBackground(DesignSystem.interactiveBox(getContext(),
                 on ? DesignSystem.ACCENT_TINT : DesignSystem.BG,
+                DesignSystem.SURFACE_PRESSED,
                 on ? DesignSystem.ACCENT_DEEP : DesignSystem.HAIRLINE,
-                DesignSystem.CONTROL_RADIUS_DP, 1));
+                DesignSystem.RADIUS_MD));
     }
 
     private TextView createToggleChip(Context ctx, Runnable onToggle) {
-        TextView tv = DesignSystem.tv(ctx, "", 12f, DesignSystem.TEXT_PRIMARY, true);
+        TextView tv = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 10));
+        tv.setMinHeight(DesignSystem.dp(ctx, DesignSystem.CONTROL_MD_DP));
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setPadding(DesignSystem.dp(ctx, DesignSystem.SPACE_3), DesignSystem.dp(ctx, DesignSystem.SPACE_2),
+                DesignSystem.dp(ctx, DesignSystem.SPACE_3), DesignSystem.dp(ctx, DesignSystem.SPACE_2));
+        tv.setFocusable(true);
         Motion.attachPress(tv);
         tv.setOnClickListener(v -> {
             if (!running) onToggle.run();

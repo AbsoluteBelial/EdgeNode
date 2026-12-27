@@ -33,24 +33,36 @@ public final class SparklineView extends View {
     private final Path linePath = new Path();
     private final Path areaPath = new Path();
     private final float dotRadius;
+    private final float padX;
+    private final float padTop;
+    private final float padBottom;
+    private final float labelGap;
 
     public SparklineView(Context ctx) {
         super(ctx);
-        dotRadius = DesignSystem.dp(ctx, 3);
+        dotRadius = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
+        padX = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
+        padTop = DesignSystem.dp(ctx, DesignSystem.SPACE_6);
+        padBottom = DesignSystem.dp(ctx, DesignSystem.SPACE_6);
+        labelGap = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
+
         gridPaint.setColor(DesignSystem.HAIRLINE);
-        gridPaint.setStrokeWidth(DesignSystem.dp(ctx, 1));
+        gridPaint.setStrokeWidth(Math.max(1, DesignSystem.dp(ctx, 1)));
 
         limitPaint.setColor(DesignSystem.ERR);
-        limitPaint.setAlpha(155);
-        limitPaint.setStrokeWidth(DesignSystem.dp(ctx, 1));
-        limitPaint.setPathEffect(new DashPathEffect(new float[]{10f, 8f}, 0f));
+        limitPaint.setAlpha(180);
+        limitPaint.setStrokeWidth(Math.max(1, DesignSystem.dp(ctx, 1)));
+        float dashOn = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+        float dashOff = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
+        limitPaint.setPathEffect(new DashPathEffect(new float[]{dashOn, dashOff}, 0f));
 
         configureStroke(shellPaint, DesignSystem.WARN, ctx);
         configureStroke(battPaint, DesignSystem.ACCENT, ctx);
 
         dotPaint.setStyle(Paint.Style.FILL);
         labelPaint.setColor(DesignSystem.TEXT_TERTIARY);
-        labelPaint.setTextSize(DesignSystem.dp(ctx, 11));
+        labelPaint.setTextSize(DesignSystem.sp(ctx, DesignSystem.TYPE_CAPTION));
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 
     private static void configureStroke(Paint p, int color, Context ctx) {
@@ -58,7 +70,7 @@ public final class SparklineView extends View {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
-        p.setStrokeWidth(DesignSystem.dp(ctx, 2));
+        p.setStrokeWidth(DesignSystem.dp(ctx, DesignSystem.SPACE_05));
     }
 
     public void pushSample(double shellC, double battC) {
@@ -66,6 +78,10 @@ public final class SparklineView extends View {
         battBuf[head] = (float) battC;
         head = (head + 1) % MAX_POINTS;
         if (count < MAX_POINTS) count++;
+        setContentDescription(String.format(Locale.US,
+                I18n.t("热力学趋势：壳温 %.1f 摄氏度，电池 %.1f 摄氏度",
+                        "Thermal trend: Shell %.1f C, Battery %.1f C"),
+                shellC, battC));
         if (getVisibility() == VISIBLE) invalidate();
     }
 
@@ -76,9 +92,9 @@ public final class SparklineView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        if (h > 42) {
+        if (h > padTop + padBottom) {
             shellFillPaint.setShader(new LinearGradient(
-                    0f, 18f, 0f, h - 24f, 0x30E5A93B, 0x00E5A93B, Shader.TileMode.CLAMP));
+                    0f, padTop, 0f, h - padBottom, 0x33EBAD3E, 0x00EBAD3E, Shader.TileMode.CLAMP));
         }
     }
 
@@ -89,26 +105,26 @@ public final class SparklineView extends View {
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        float padL = 6f, padR = 6f, padT = 18f, padB = 24f;
-        float plotW = w - padL - padR;
-        float plotH = h - padT - padB;
-        float bottomY = padT + plotH;
+        float plotW = w - padX * 2f;
+        float plotH = Math.max(1f, h - padTop - padBottom);
+        float bottomY = padTop + plotH;
 
-        canvas.drawLine(padL, bottomY, padL + plotW, bottomY, gridPaint);
-        canvas.drawLine(padL, padT + plotH * 0.5f, padL + plotW, padT + plotH * 0.5f, gridPaint);
+        canvas.drawLine(padX, bottomY, padX + plotW, bottomY, gridPaint);
+        canvas.drawLine(padX, padTop + plotH * 0.5f, padX + plotW, padTop + plotH * 0.5f, gridPaint);
 
-        float limitY = tempToY(THROTTLE_LINE_C, padT, plotH);
-        canvas.drawLine(padL, limitY, padL + plotW, limitY, limitPaint);
-        canvas.drawText(I18n.t("43.5°C 软限频线", "43.5°C Thermal Cap"), padL + 2f, limitY - 5f, labelPaint);
+        float limitY = tempToY(THROTTLE_LINE_C, padTop, plotH);
+        canvas.drawLine(padX, limitY, padX + plotW, limitY, limitPaint);
+        canvas.drawText(I18n.t("43.5°C 软限频线", "43.5°C Thermal Cap"),
+                padX, Math.max(labelPaint.getTextSize(), limitY - labelGap), labelPaint);
 
         if (count > 0) {
-            drawSeries(canvas, battBuf, battPaint, null, padL, padT, plotW, plotH, bottomY);
-            drawSeries(canvas, shellBuf, shellPaint, shellFillPaint, padL, padT, plotW, plotH, bottomY);
+            drawSeries(canvas, battBuf, battPaint, null, padX, padTop, plotW, plotH, bottomY);
+            drawSeries(canvas, shellBuf, shellPaint, shellFillPaint, padX, padTop, plotW, plotH, bottomY);
             int last = (head - 1 + MAX_POINTS) % MAX_POINTS;
             String legend = String.format(Locale.US,
-                    I18n.t("壳温 %.1f°C  ·  电池 %.1f°C  ·  %d/%d", "Shell %.1f°C  ·  Batt %.1f°C  ·  %d/%d"),
+                    I18n.t("壳温 %.1f°C · 电池 %.1f°C · %d/%d", "Shell %.1f°C · Batt %.1f°C · %d/%d"),
                     shellBuf[last], battBuf[last], count, MAX_POINTS);
-            canvas.drawText(legend, padL + 2f, h - 4f, labelPaint);
+            canvas.drawText(legend, padX, h - labelGap, labelPaint);
         }
     }
 

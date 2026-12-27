@@ -20,9 +20,11 @@ public final class BottomNavBar extends LinearLayout {
             R.drawable.ic_nav_services,
             R.drawable.ic_nav_control
     };
+    private static final int NAV_MAX_WIDTH_DP = 640;
 
     private final FrameLayout track;
     private final View pill;
+    private final LinearLayout[] items = new LinearLayout[3];
     private final ImageView[] icons = new ImageView[3];
     private final TextView[] texts = new TextView[3];
     private int selectedIdx = 0;
@@ -31,17 +33,19 @@ public final class BottomNavBar extends LinearLayout {
         super(ctx);
         setOrientation(VERTICAL);
         setBackgroundColor(DesignSystem.NAV_BG);
-        addView(DesignSystem.hairline(ctx, 0));
+        addView(DesignSystem.hairline(ctx, DesignSystem.SPACE_0));
 
         track = new FrameLayout(ctx);
-        int hPad = DesignSystem.dp(ctx, 14);
-        int vPad = DesignSystem.dp(ctx, 8);
+        int hPad = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
+        int vPad = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         track.setPadding(hPad, vPad, hPad, vPad);
 
         pill = new View(ctx);
-        pill.setBackground(DesignSystem.box(ctx, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, 12, 1));
+        pill.setBackground(DesignSystem.box(ctx,
+                DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, DesignSystem.RADIUS_LG, 1));
         track.addView(pill, new FrameLayout.LayoutParams(
-                DesignSystem.dp(ctx, 92), DesignSystem.dp(ctx, 48), Gravity.CENTER_VERTICAL | Gravity.START));
+                DesignSystem.dp(ctx, 96), DesignSystem.dp(ctx, DesignSystem.SPACE_12),
+                Gravity.CENTER_VERTICAL | Gravity.START));
 
         LinearLayout row = DesignSystem.row(ctx);
         row.setGravity(Gravity.CENTER);
@@ -49,7 +53,12 @@ public final class BottomNavBar extends LinearLayout {
             final int idx = i;
             LinearLayout item = DesignSystem.col(ctx);
             item.setGravity(Gravity.CENTER);
-            item.setPadding(0, DesignSystem.dp(ctx, 6), 0, DesignSystem.dp(ctx, 6));
+            item.setMinimumHeight(DesignSystem.dp(ctx, DesignSystem.SPACE_12));
+            item.setPadding(DesignSystem.dp(ctx, DesignSystem.SPACE_2),
+                    DesignSystem.dp(ctx, DesignSystem.SPACE_1),
+                    DesignSystem.dp(ctx, DesignSystem.SPACE_2),
+                    DesignSystem.dp(ctx, DesignSystem.SPACE_1));
+            item.setFocusable(true);
             item.setOnClickListener(v -> {
                 if (selectedIdx != idx) {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -60,14 +69,17 @@ public final class BottomNavBar extends LinearLayout {
 
             ImageView iv = new ImageView(ctx);
             iv.setImageResource(ICONS[i]);
-            int sz = DesignSystem.dp(ctx, 20);
+            iv.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            int sz = DesignSystem.dp(ctx, DesignSystem.ICON_MD_DP);
             item.addView(iv, new LayoutParams(sz, sz));
 
-            TextView tv = DesignSystem.tv(ctx, "", 11f, DesignSystem.TEXT_TERTIARY, false);
+            TextView tv = DesignSystem.tv(ctx, "",
+                    DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
             LayoutParams tLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tLp.topMargin = DesignSystem.dp(ctx, 3);
+            tLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
             item.addView(tv, tLp);
 
+            items[i] = item;
             icons[i] = iv;
             texts[i] = tv;
             row.addView(item, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -75,7 +87,11 @@ public final class BottomNavBar extends LinearLayout {
 
         track.addView(row, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addView(track);
+
+        FrameLayout host = DesignSystem.maxWidthContainer(ctx, track, NAV_MAX_WIDTH_DP);
+        LayoutParams hLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        addView(host, hLp);
 
         track.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionPill(selectedIdx, false));
         applyLanguage();
@@ -83,15 +99,22 @@ public final class BottomNavBar extends LinearLayout {
     }
 
     public void applyLanguage() {
-        texts[0].setText(I18n.t("遥测", "Telemetry"));
-        texts[1].setText(I18n.t("服务", "Services"));
-        texts[2].setText(I18n.t("调度", "Control"));
+        String[] labels = {
+                I18n.t("遥测", "Telemetry"),
+                I18n.t("服务", "Services"),
+                I18n.t("调度", "Control")
+        };
+        for (int i = 0; i < 3; i++) {
+            texts[i].setText(labels[i]);
+            items[i].setContentDescription(labels[i]);
+        }
     }
 
     public void setSelectedTab(int index, boolean animate) {
         selectedIdx = index;
         for (int i = 0; i < 3; i++) {
             boolean active = i == index;
+            items[i].setSelected(active);
             icons[i].setColorFilter(active ? DesignSystem.ACCENT : DesignSystem.TEXT_TERTIARY);
             texts[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_TERTIARY);
             texts[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
@@ -103,7 +126,8 @@ public final class BottomNavBar extends LinearLayout {
         int innerW = track.getWidth() - track.getPaddingLeft() - track.getPaddingRight();
         if (innerW <= 0) return;
         int slotW = innerW / 3;
-        int pillW = Math.min(DesignSystem.dp(getContext(), 98), slotW - DesignSystem.dp(getContext(), 10));
+        int pillW = Math.max(DesignSystem.dp(getContext(), DesignSystem.SPACE_12),
+                Math.min(DesignSystem.dp(getContext(), 112), slotW - DesignSystem.dp(getContext(), DesignSystem.SPACE_2)));
         ViewGroup.LayoutParams lp = pill.getLayoutParams();
         if (lp.width != pillW) {
             lp.width = pillW;

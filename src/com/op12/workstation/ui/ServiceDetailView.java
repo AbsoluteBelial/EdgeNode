@@ -1,8 +1,9 @@
 package com.op12.workstation.ui;
 
 import android.content.Context;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +22,7 @@ import com.op12.workstation.model.ServiceGuide.ActionType;
 import com.op12.workstation.model.ServiceGuide.EntryAction;
 import com.op12.workstation.model.ServiceItem;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.ui.DesignSystem.ButtonVariant;
 import com.op12.workstation.util.I18n;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,7 +40,7 @@ public final class ServiceDetailView extends LinearLayout {
 
     private final Callbacks callbacks;
     private final ScrollView scroll;
-    private final LinearLayout topBar, body, outputCard;
+    private final LinearLayout topBar, scrollRoot, body, outputCard;
     private final TextView btnBack, txtTitle, txtStatus, txtOutputTitle, btnCopyOut, btnHideOut, txtOutputBody;
     private final GradientDrawable statusDotBg;
 
@@ -49,6 +51,7 @@ public final class ServiceDetailView extends LinearLayout {
     private TextView liveDetailView = null;
     private EditText customDebianInput = null;
     private String lastDraftCommand = "";
+    private int lastTopInsetPx = 0;
     private List<String> pinnedSnippets = new ArrayList<>();
     private List<String> commandHistory = new ArrayList<>();
 
@@ -60,78 +63,92 @@ public final class ServiceDetailView extends LinearLayout {
 
         topBar = DesignSystem.row(ctx);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        int g = DesignSystem.dp(ctx, DesignSystem.GUTTER_DP);
-        topBar.setPadding(g, DesignSystem.dp(ctx, 12), g, DesignSystem.dp(ctx, 10));
+        DesignSystem.applyTopBarPadding(topBar, 0);
 
-        btnBack = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
+        btnBack = DesignSystem.chip(ctx, "",
+                DesignSystem.ACCENT, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
         btnBack.setOnClickListener(v -> callbacks.onBack());
         LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.rightMargin = DesignSystem.dp(ctx, 12);
+        bLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         topBar.addView(btnBack, bLp);
 
-        txtTitle = DesignSystem.tv(ctx, "", 16f, DesignSystem.TEXT_PRIMARY, true);
+        txtTitle = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_H2, DesignSystem.LH_H2, DesignSystem.TEXT_PRIMARY, true);
+        txtTitle.setSingleLine(true);
+        txtTitle.setEllipsize(TextUtils.TruncateAt.END);
         topBar.addView(txtTitle, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         statusDotBg = DesignSystem.dotBox(DesignSystem.TEXT_TERTIARY);
         View dot = new View(ctx);
         dot.setBackground(statusDotBg);
-        LayoutParams dLp = new LayoutParams(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 8));
-        dLp.rightMargin = DesignSystem.dp(ctx, 6);
+        dot.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LayoutParams dLp = new LayoutParams(
+                DesignSystem.dp(ctx, DesignSystem.DOT_DP), DesignSystem.dp(ctx, DesignSystem.DOT_DP));
+        dLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+        dLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         topBar.addView(dot, dLp);
 
-        txtStatus = DesignSystem.tv(ctx, "", 12f, DesignSystem.TEXT_SECONDARY, true);
+        txtStatus = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, true);
         topBar.addView(txtStatus);
 
-        addView(topBar);
-        addView(DesignSystem.hairline(ctx, 0));
+        addView(DesignSystem.maxWidthContainer(ctx, topBar, DesignSystem.MAX_WIDTH_FORM_DP));
+        addView(DesignSystem.hairline(ctx, DesignSystem.SPACE_0));
 
         scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
 
-        LinearLayout scrollRoot = DesignSystem.col(ctx);
-        scrollRoot.setPadding(g, DesignSystem.dp(ctx, 12), g, DesignSystem.dp(ctx, 28));
+        scrollRoot = DesignSystem.col(ctx);
+        DesignSystem.applyPagePadding(scrollRoot);
         body = DesignSystem.col(ctx);
         scrollRoot.addView(body);
 
         // Persistent Output Console Card
-        outputCard = DesignSystem.card(ctx, 14, 12);
+        outputCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
         outputCard.setVisibility(GONE);
 
         LinearLayout outHdr = DesignSystem.row(ctx);
         outHdr.setGravity(Gravity.CENTER_VERTICAL);
-        txtOutputTitle = DesignSystem.tv(ctx, "", 12f, DesignSystem.ACCENT, true);
+        txtOutputTitle = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.ACCENT, true);
         outHdr.addView(txtOutputTitle, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnCopyOut = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.ACCENT, true);
-        btnCopyOut.setPadding(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 2), DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 2));
+        btnCopyOut = DesignSystem.textAction(ctx, "", DesignSystem.ACCENT);
         outHdr.addView(btnCopyOut);
 
-        btnHideOut = DesignSystem.tv(ctx, "", 11.5f, DesignSystem.TEXT_TERTIARY, false);
-        btnHideOut.setPadding(DesignSystem.dp(ctx, 8), DesignSystem.dp(ctx, 2), 0, DesignSystem.dp(ctx, 2));
+        btnHideOut = DesignSystem.textAction(ctx, "", DesignSystem.TEXT_TERTIARY);
         btnHideOut.setOnClickListener(v -> outputCard.setVisibility(GONE));
         outHdr.addView(btnHideOut);
         outputCard.addView(outHdr);
 
-        txtOutputBody = DesignSystem.mono(ctx, "", 11.5f, DesignSystem.TEXT_PRIMARY, false);
+        txtOutputBody = DesignSystem.consoleBox(ctx);
         btnCopyOut.setOnClickListener(v -> callbacks.onCopyOutput(txtOutputBody.getText().toString()));
-        txtOutputBody.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.HAIRLINE, 8, 1));
-        int p = DesignSystem.dp(ctx, 10);
-        txtOutputBody.setPadding(p, p, p, p);
-        txtOutputBody.setTextIsSelectable(true);
         LayoutParams obLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        obLp.topMargin = DesignSystem.dp(ctx, 8);
+        obLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         outputCard.addView(txtOutputBody, obLp);
 
         scrollRoot.addView(outputCard);
-        scroll.addView(scrollRoot);
+        scroll.addView(DesignSystem.maxWidthContainer(ctx, scrollRoot, DesignSystem.MAX_WIDTH_FORM_DP));
         addView(scroll, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         applyLanguage();
     }
 
     public void applySystemTopInset(int topPx) {
-        int g = DesignSystem.dp(getContext(), DesignSystem.GUTTER_DP);
-        topBar.setPadding(g, topPx + DesignSystem.dp(getContext(), 12), g, DesignSystem.dp(getContext(), 10));
+        lastTopInsetPx = topPx;
+        DesignSystem.applyTopBarPadding(topBar, topPx);
+    }
+
+    public void applyResponsiveLayout() {
+        Context ctx = getContext();
+        DesignSystem.applyTopBarPadding(topBar, lastTopInsetPx);
+        DesignSystem.applyPagePadding(scrollRoot);
+        int padPx = DesignSystem.dp(ctx, DesignSystem.cardPaddingDp(ctx));
+        outputCard.setPadding(padPx, padPx, padPx, padPx);
+        if (!currentServiceId.isEmpty() && getVisibility() == VISIBLE) {
+            lastStructureKey = "";
+            syncContent();
+        }
     }
 
     public void setPinnedSnippets(List<String> snippets) {
@@ -152,6 +169,7 @@ public final class ServiceDetailView extends LinearLayout {
 
     public void applyLanguage() {
         btnBack.setText(I18n.t("‹ 返回", "‹ Back"));
+        btnBack.setContentDescription(I18n.t("返回上一页", "Navigate back"));
         btnCopyOut.setText(I18n.t("复制", "Copy"));
         btnHideOut.setText(I18n.t("隐藏", "Hide"));
         if (!currentServiceId.isEmpty()) {
@@ -222,6 +240,7 @@ public final class ServiceDetailView extends LinearLayout {
             default -> false;
         };
         return currentServiceId + "|" + I18n.get().code + "|" + privilegeMode + "|" + stateFlag
+                + "|" + DesignSystem.windowSizeClass(getContext())
                 + "|" + pinnedSnippets.hashCode() + "|" + commandHistory.size();
     }
 
@@ -249,30 +268,31 @@ public final class ServiceDetailView extends LinearLayout {
 
         // 1. Overview & Live Parameters
         body.addView(DesignSystem.sectionLabel(ctx, I18n.t("模块定义 · 适用场景", "OVERVIEW & RUNTIME")));
-        LinearLayout introCard = DesignSystem.card(ctx, 16, 14);
-        TextView tvWhat = DesignSystem.tv(ctx, guide.whatItIs, 13.5f, DesignSystem.TEXT_PRIMARY, false);
-        tvWhat.setLineSpacing(DesignSystem.dp(ctx, 4), 1f);
+        LinearLayout introCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
+        TextView tvWhat = DesignSystem.tv(ctx, guide.whatItIs,
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, false);
         introCard.addView(tvWhat);
 
-        TextView tvWhen = DesignSystem.tv(ctx, I18n.t("场景: ", "Use case: ") + guide.whenToUse, 12f, DesignSystem.TEXT_SECONDARY, false);
-        tvWhen.setLineSpacing(DesignSystem.dp(ctx, 3), 1f);
+        TextView tvWhen = DesignSystem.tv(ctx, I18n.t("场景: ", "Use case: ") + guide.whenToUse,
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, false);
         LayoutParams wLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wLp.topMargin = DesignSystem.dp(ctx, 10);
+        wLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
         introCard.addView(tvWhen, wLp);
 
-        View div = DesignSystem.hairline(ctx, 0);
+        View div = DesignSystem.hairline(ctx, DesignSystem.SPACE_0);
         LayoutParams dLp = (LayoutParams) div.getLayoutParams();
-        dLp.topMargin = DesignSystem.dp(ctx, 12);
-        dLp.bottomMargin = DesignSystem.dp(ctx, 10);
+        dLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
+        dLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         introCard.addView(div, dLp);
 
-        liveDetailView = DesignSystem.mono(ctx, "--", 11.5f, DesignSystem.ACCENT, false);
+        liveDetailView = DesignSystem.mono(ctx, "--",
+                DesignSystem.TYPE_CODE, DesignSystem.LH_CODE, DesignSystem.ACCENT, false);
         introCard.addView(liveDetailView);
         body.addView(introCard);
 
         // 2. Quick Start Steps
         body.addView(DesignSystem.sectionLabel(ctx, I18n.t("快速上手", "QUICK START")));
-        LinearLayout stepsCard = DesignSystem.card(ctx, 16, 14);
+        LinearLayout stepsCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
         for (int i = 0; i < guide.quickStartSteps.size(); i++) {
             stepsCard.addView(buildStepRow(ctx, i + 1, guide.quickStartSteps.get(i), i < guide.quickStartSteps.size() - 1));
         }
@@ -282,7 +302,7 @@ public final class ServiceDetailView extends LinearLayout {
         boolean needsRootHint = false;
         if (!guide.entryActions.isEmpty()) {
             body.addView(DesignSystem.sectionLabel(ctx, I18n.t("专属入口与操作", "ACTIONS & ENTRY POINTS")));
-            LinearLayout actCard = DesignSystem.card(ctx, 14, 14);
+            LinearLayout actCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
             addActionGrid(ctx, actCard, guide.entryActions);
             for (EntryAction a : guide.entryActions) {
                 if (a.type == ActionType.ROOT_ACTION) needsRootHint = true;
@@ -294,46 +314,39 @@ public final class ServiceDetailView extends LinearLayout {
         if (guide.supportsCustomDebian) {
             needsRootHint = true;
             body.addView(DesignSystem.sectionLabel(ctx, I18n.t("Debian 快捷实验台（一键执行）", "DEBIAN INTERACTIVE LAB")));
-            LinearLayout labCard = DesignSystem.card(ctx, 14, 14);
+            LinearLayout labCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
             addActionGrid(ctx, labCard, guide.presetCommands);
 
             if (!pinnedSnippets.isEmpty()) {
                 TextView pLbl = DesignSystem.tv(ctx,
                         I18n.t("已收藏片段（长按移除）", "Pinned Snippets (long-press to remove)"),
-                        10.5f, DesignSystem.ACCENT, true);
+                        DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.ACCENT, true);
                 LayoutParams plLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                plLp.topMargin = DesignSystem.dp(ctx, 10);
-                plLp.bottomMargin = DesignSystem.dp(ctx, 6);
+                plLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
+                plLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
                 labCard.addView(pLbl, plLp);
                 labCard.addView(buildChipStrip(ctx, pinnedSnippets, true));
             }
 
             if (!commandHistory.isEmpty()) {
                 LayoutParams hsLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                hsLp.topMargin = DesignSystem.dp(ctx, 8);
+                hsLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
                 labCard.addView(buildChipStrip(ctx, commandHistory, false), hsLp);
             }
 
             LinearLayout inputRow = DesignSystem.row(ctx);
             inputRow.setGravity(Gravity.CENTER_VERTICAL);
             LayoutParams irLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            irLp.topMargin = DesignSystem.dp(ctx, 10);
+            irLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_4);
             inputRow.setLayoutParams(irLp);
 
-            EditText input = new EditText(ctx);
-            input.setHint(I18n.t("输入 Debian 命令，如 ls /mnt/obsidian", "Run Debian command, e.g. ls /mnt/obsidian"));
-            input.setHintTextColor(DesignSystem.TEXT_TERTIARY);
-            input.setTextColor(DesignSystem.TEXT_PRIMARY);
-            input.setTextSize(12.5f);
-            input.setTypeface(android.graphics.Typeface.MONOSPACE);
-            input.setSingleLine(true);
-            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            EditText input = DesignSystem.input(ctx,
+                    I18n.t("输入 Debian 命令，如 ls /mnt/obsidian", "Run Debian command, e.g. ls /mnt/obsidian"),
+                    true);
             input.setImeOptions(EditorInfo.IME_ACTION_GO);
-            input.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.BORDER_SUBTLE, 8, 1));
-            input.setPadding(DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 9), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 9));
             input.setText(lastDraftCommand);
             boolean rootOk = privilegeMode.hasRoot();
-            input.setEnabled(rootOk);
+            DesignSystem.setEnabledVisual(input, rootOk);
             customDebianInput = input;
 
             Runnable submit = () -> {
@@ -351,9 +364,7 @@ public final class ServiceDetailView extends LinearLayout {
                 return false;
             });
 
-            TextView btnPin = DesignSystem.btn(ctx, I18n.t("收藏", "Pin"), false);
-            btnPin.setPadding(DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 10));
-            btnPin.setTextColor(DesignSystem.ACCENT);
+            TextView btnPin = DesignSystem.btn(ctx, I18n.t("收藏", "Pin"), ButtonVariant.TINTED);
             btnPin.setOnClickListener(v -> {
                 String cmd = input.getText().toString().trim();
                 if (!cmd.isEmpty()) {
@@ -362,16 +373,15 @@ public final class ServiceDetailView extends LinearLayout {
                 }
             });
 
-            TextView btnRun = DesignSystem.btn(ctx, I18n.t("执行", "Run"), rootOk);
-            btnRun.setPadding(DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 10));
-            btnRun.setEnabled(rootOk);
-            btnRun.setAlpha(rootOk ? 1f : 0.45f);
+            TextView btnRun = DesignSystem.btn(ctx, I18n.t("执行", "Run"),
+                    rootOk ? ButtonVariant.PRIMARY : ButtonVariant.SECONDARY);
+            DesignSystem.setEnabledVisual(btnRun, rootOk);
             btnRun.setOnClickListener(v -> submit.run());
 
             LayoutParams inLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            inLp.rightMargin = DesignSystem.dp(ctx, 6);
+            inLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
             LayoutParams pinLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            pinLp.rightMargin = DesignSystem.dp(ctx, 6);
+            pinLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
             inputRow.addView(input, inLp);
             inputRow.addView(btnPin, pinLp);
             inputRow.addView(btnRun);
@@ -381,8 +391,9 @@ public final class ServiceDetailView extends LinearLayout {
 
         // 5. Privilege Guidance Card when Root/Shizuku missing
         if (needsRootHint && !privilegeMode.hasRoot()) {
-            LinearLayout authCard = DesignSystem.card(ctx, 14, 14);
-            authCard.setBackground(DesignSystem.box(ctx, DesignSystem.SURFACE_ELEVATED, DesignSystem.ACCENT_DEEP, DesignSystem.CARD_RADIUS_DP, 1));
+            LinearLayout authCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
+            authCard.setBackground(DesignSystem.box(ctx,
+                    DesignSystem.SURFACE_ELEVATED, DesignSystem.ACCENT_DEEP, DesignSystem.RADIUS_LG, 1));
             LinearLayout row = DesignSystem.row(ctx);
             row.setGravity(Gravity.CENTER_VERTICAL);
             TextView msg = DesignSystem.tv(ctx,
@@ -391,14 +402,14 @@ public final class ServiceDetailView extends LinearLayout {
                                     "Shizuku mode unlocks non-root ops; native Debian chroot & kernel tuning need Root")
                             : I18n.t("灰色项需 Root 或 Shizuku：授权后即可直接执行",
                                     "Disabled actions need Root or Shizuku authorization"),
-                    11.5f, DesignSystem.TEXT_SECONDARY, false);
+                    DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, false);
             row.addView(msg, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView btnAp = DesignSystem.chip(ctx, I18n.t("打开 APatch", "Open APatch"),
                     DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
             btnAp.setOnClickListener(v -> callbacks.onAuthorizePrivilege());
             LayoutParams apLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            apLp.leftMargin = DesignSystem.dp(ctx, 10);
+            apLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
             row.addView(btnAp, apLp);
             authCard.addView(row);
             body.addView(authCard);
@@ -414,10 +425,8 @@ public final class ServiceDetailView extends LinearLayout {
                     pinned ? DesignSystem.ACCENT : DesignSystem.TEXT_SECONDARY,
                     pinned ? DesignSystem.ACCENT_TINT : DesignSystem.BG,
                     pinned ? DesignSystem.ACCENT_DEEP : DesignSystem.HAIRLINE);
-            chip.setTypeface(android.graphics.Typeface.MONOSPACE);
-            chip.setTextSize(11f);
-            chip.setEnabled(privilegeMode.hasRoot());
-            chip.setAlpha(privilegeMode.hasRoot() ? 1f : 0.45f);
+            chip.setTypeface(Typeface.MONOSPACE);
+            DesignSystem.setEnabledVisual(chip, privilegeMode.hasRoot());
             chip.setOnClickListener(v -> {
                 if (customDebianInput != null) customDebianInput.setText(cmd);
                 callbacks.onRunCustomDebian(cmd);
@@ -429,7 +438,7 @@ public final class ServiceDetailView extends LinearLayout {
                 });
             }
             LayoutParams cLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cLp.rightMargin = DesignSystem.dp(ctx, 6);
+            cLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
             row.addView(chip, cLp);
         }
         hs.addView(row);
@@ -441,48 +450,46 @@ public final class ServiceDetailView extends LinearLayout {
         row.setGravity(Gravity.TOP);
         if (addGap) {
             LayoutParams rLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rLp.bottomMargin = DesignSystem.dp(ctx, 10);
+            rLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
             row.setLayoutParams(rLp);
         }
-        TextView badge = DesignSystem.mono(ctx, String.valueOf(num), 11f, DesignSystem.ACCENT, true);
+        TextView badge = DesignSystem.mono(ctx, String.valueOf(num),
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.ACCENT, true);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(DesignSystem.box(ctx, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, 999, 1));
-        int sz = DesignSystem.dp(ctx, 20);
+        badge.setBackground(DesignSystem.box(ctx,
+                DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, DesignSystem.RADIUS_FULL, 1));
+        int sz = DesignSystem.dp(ctx, DesignSystem.ICON_MD_DP);
         LayoutParams bLp = new LayoutParams(sz, sz);
-        bLp.rightMargin = DesignSystem.dp(ctx, 10);
-        bLp.topMargin = DesignSystem.dp(ctx, 1);
+        bLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
         row.addView(badge, bLp);
 
-        TextView bodyTxt = DesignSystem.tv(ctx, text, 12.5f, DesignSystem.TEXT_PRIMARY, false);
-        bodyTxt.setLineSpacing(DesignSystem.dp(ctx, 3), 1f);
+        TextView bodyTxt = DesignSystem.tv(ctx, text,
+                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, false);
         row.addView(bodyTxt, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         return row;
     }
 
     private void addActionGrid(Context ctx, LinearLayout parent, List<EntryAction> actions) {
-        for (int i = 0; i < actions.size(); i += 2) {
-            boolean hasNext = i + 2 < actions.size();
-            View left = buildActionBtn(ctx, actions.get(i));
-            if (i + 1 < actions.size()) {
-                parent.addView(DesignSystem.twoColRow(ctx, left, buildActionBtn(ctx, actions.get(i + 1)), hasNext ? 8 : 0));
-            } else {
-                LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (hasNext) lp.bottomMargin = DesignSystem.dp(ctx, 8);
-                parent.addView(left, lp);
-            }
+        LinearLayout gridHost = DesignSystem.col(ctx);
+        List<View> buttons = new ArrayList<>(actions.size());
+        for (EntryAction action : actions) {
+            buttons.add(buildActionBtn(ctx, action));
         }
+        DesignSystem.populateAdaptiveGrid(ctx, gridHost, buttons,
+                2, 3, 4, DesignSystem.SPACE_2, DesignSystem.SPACE_2);
+        parent.addView(gridHost);
     }
 
     private View buildActionBtn(Context ctx, EntryAction action) {
         boolean enabled = action.type != ActionType.ROOT_ACTION
                 || privilegeMode.hasRoot()
                 || (privilegeMode.hasShell() && !BootstrapPlan.requiresRootOnly(action.target));
-        TextView tv = DesignSystem.btn(ctx, action.label, enabled && action.accent);
+        ButtonVariant variant = (enabled && action.accent) ? ButtonVariant.PRIMARY : ButtonVariant.SECONDARY;
+        TextView tv = DesignSystem.btn(ctx, action.label, variant);
         if (!enabled) {
             tv.setTextColor(DesignSystem.TEXT_TERTIARY);
-            tv.setAlpha(0.5f);
         }
-        tv.setEnabled(enabled);
+        DesignSystem.setEnabledVisual(tv, enabled);
         tv.setOnClickListener(v -> callbacks.onEntryAction(action));
         return tv;
     }

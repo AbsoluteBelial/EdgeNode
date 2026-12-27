@@ -6,9 +6,11 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -69,6 +71,8 @@ public final class MainActivity extends Activity implements MonitorController.Li
     private ReleaseInfo latestRelease = null;
     private FrameLayout outerRoot;
     private LinearLayout mainShell;
+    private LinearLayout topBar;
+    private int lastTopInsetPx = 0;
     private TextView txtHeaderTitle, txtHeaderSub, btnLang, btnInterval, btnRefresh;
     private OverviewView overviewView;
     private ServicesView servicesView;
@@ -105,6 +109,17 @@ public final class MainActivity extends Activity implements MonitorController.Li
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (topBar != null) DesignSystem.applyTopBarPadding(topBar, lastTopInsetPx);
+        if (overviewView != null) overviewView.applyResponsiveLayout();
+        if (servicesView != null) servicesView.applyResponsiveLayout();
+        if (controlView != null) controlView.applyResponsiveLayout();
+        if (detailView != null) detailView.applyResponsiveLayout();
+        if (deployView != null) deployView.applyResponsiveLayout();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         controller.startPolling();
@@ -135,7 +150,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
         mainShell = DesignSystem.col(this);
         mainShell.setBackgroundColor(DesignSystem.BG);
 
-        LinearLayout topBar = buildTopBar();
+        topBar = buildTopBar();
         FrameLayout contentHost = new FrameLayout(this);
 
         overviewView = new OverviewView(this, new OverviewView.Callbacks() {
@@ -178,7 +193,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
         }
 
         navBar = new BottomNavBar(this, this::switchTab);
-        mainShell.addView(topBar);
+        mainShell.addView(DesignSystem.maxWidthContainer(this, topBar, DesignSystem.MAX_WIDTH_DASHBOARD_DP));
         mainShell.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         mainShell.addView(navBar);
 
@@ -279,8 +294,8 @@ public final class MainActivity extends Activity implements MonitorController.Li
         outerRoot.setOnApplyWindowInsetsListener((v, insets) -> {
             int top = insets.getInsets(WindowInsets.Type.systemBars()).top;
             int bottom = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
-            int g = DesignSystem.dp(this, DesignSystem.GUTTER_DP);
-            topBar.setPadding(g, top + DesignSystem.dp(this, 12), g, DesignSystem.dp(this, 10));
+            lastTopInsetPx = top;
+            DesignSystem.applyTopBarPadding(topBar, top);
             navBar.setPadding(0, 0, 0, bottom);
             detailView.applySystemTopInset(top);
             detailView.setPadding(0, 0, 0, bottom);
@@ -296,30 +311,38 @@ public final class MainActivity extends Activity implements MonitorController.Li
     private LinearLayout buildTopBar() {
         LinearLayout bar = DesignSystem.row(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        int g = DesignSystem.dp(this, DesignSystem.GUTTER_DP);
-        bar.setPadding(g, DesignSystem.dp(this, 12), g, DesignSystem.dp(this, 10));
+        DesignSystem.applyTopBarPadding(bar, 0);
 
         LinearLayout left = DesignSystem.col(this);
-        txtHeaderTitle = DesignSystem.tv(this, "", 18.5f, DesignSystem.TEXT_PRIMARY, true);
-        txtHeaderSub = DesignSystem.mono(this, "", 11f, DesignSystem.TEXT_TERTIARY, false);
+        txtHeaderTitle = DesignSystem.tv(this, "",
+                DesignSystem.TYPE_H1, DesignSystem.LH_H1, DesignSystem.TEXT_PRIMARY, true);
+        txtHeaderTitle.setSingleLine(true);
+        txtHeaderTitle.setEllipsize(TextUtils.TruncateAt.END);
+        txtHeaderSub = DesignSystem.tv(this, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+        txtHeaderSub.setFontFeatureSettings("tnum");
+        txtHeaderSub.setSingleLine(true);
+        txtHeaderSub.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(txtHeaderTitle);
         left.addView(txtHeaderSub);
-        bar.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lLp.rightMargin = DesignSystem.dp(this, DesignSystem.SPACE_2);
+        bar.addView(left, lLp);
 
         btnLang = DesignSystem.chip(this, "", DesignSystem.TEXT_SECONDARY, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
         btnLang.setOnClickListener(v -> setLanguage(I18n.isZh() ? I18n.Lang.EN : I18n.Lang.ZH));
-        addTopChip(bar, btnLang, 6);
+        addTopChip(bar, btnLang, DesignSystem.SPACE_2);
 
         btnInterval = DesignSystem.chip(this, controller.currentIntervalLabel(), DesignSystem.TEXT_SECONDARY, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
         btnInterval.setOnClickListener(v -> {
             btnInterval.setText(controller.cycleInterval());
             prefs.edit().putInt(KEY_INTERVAL, controller.getIntervalIdx()).apply();
         });
-        addTopChip(bar, btnInterval, 6);
+        addTopChip(bar, btnInterval, DesignSystem.SPACE_2);
 
         btnRefresh = DesignSystem.chip(this, "", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         btnRefresh.setOnClickListener(v -> controller.refreshNow());
-        addTopChip(bar, btnRefresh, 0);
+        addTopChip(bar, btnRefresh, DesignSystem.SPACE_0);
         return bar;
     }
 
@@ -355,8 +378,11 @@ public final class MainActivity extends Activity implements MonitorController.Li
     private void applyHeaderLanguage() {
         txtHeaderTitle.setText(I18n.t("EdgeNode 控制台", "EdgeNode Console"));
         btnLang.setText(I18n.isZh() ? "EN" : "中文");
+        btnLang.setContentDescription(I18n.t("切换语言", "Switch language"));
         btnInterval.setText(controller.currentIntervalLabel());
+        btnInterval.setContentDescription(I18n.t("切换刷新间隔", "Cycle refresh interval"));
         btnRefresh.setText(I18n.t("同步", "Sync"));
+        btnRefresh.setContentDescription(I18n.t("立即刷新遥测", "Refresh telemetry now"));
         if (controller.getLastSnapshot() == null) {
             txtHeaderSub.setText(I18n.t("正在连接本地遥测...", "Connecting local bridge..."));
         }
