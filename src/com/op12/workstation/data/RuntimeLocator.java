@@ -8,6 +8,10 @@ public final class RuntimeLocator {
     public static final String EDGENODE_DEBIAN = EDGENODE_ROOT + "/bin/edgenode_debian";
     public static final String EDGENODE_PROBE = EDGENODE_ROOT + "/bin/edgenode_mon_probe";
 
+    public static final String SHIZUKU_ROOT = "/data/local/tmp/edgenode";
+    public static final String SHIZUKU_CTL = SHIZUKU_ROOT + "/bin/edgenode_shell_ctl";
+    public static final String SHIZUKU_PROBE = SHIZUKU_ROOT + "/bin/edgenode_shell_probe";
+
     public static final String LEGACY_CTL = "/data/adb/ap/bin/op12_ws";
     public static final String LEGACY_DEBIAN = "/data/adb/ap/bin/op12_debian";
     public static final String LEGACY_PROBE = "/data/adb/ap/bin/op12_mon_probe";
@@ -25,7 +29,11 @@ public final class RuntimeLocator {
     }
 
     public static String ctlBin() {
-        return detected == StackMode.EDGENODE ? EDGENODE_CTL : LEGACY_CTL;
+        return switch (detected) {
+            case EDGENODE -> EDGENODE_CTL;
+            case SHIZUKU_SHELL -> SHIZUKU_CTL;
+            default -> LEGACY_CTL;
+        };
     }
 
     public static String debianBin() {
@@ -33,7 +41,11 @@ public final class RuntimeLocator {
     }
 
     public static String probeBin() {
-        return detected == StackMode.EDGENODE ? EDGENODE_PROBE : LEGACY_PROBE;
+        return switch (detected) {
+            case EDGENODE -> EDGENODE_PROBE;
+            case SHIZUKU_SHELL -> SHIZUKU_PROBE;
+            default -> LEGACY_PROBE;
+        };
     }
 
     public static String autoLogPath() {
@@ -43,14 +55,18 @@ public final class RuntimeLocator {
     }
 
     public static String guardLogPath() {
-        return detected == StackMode.EDGENODE
-                ? (EDGENODE_ROOT + "/log/guard.log")
-                : "/data/adb/oplus_charge_guard/guard.log";
+        return switch (detected) {
+            case EDGENODE -> EDGENODE_ROOT + "/log/guard.log";
+            case SHIZUKU_SHELL -> SHIZUKU_ROOT + "/log/guard.log";
+            default -> "/data/adb/oplus_charge_guard/guard.log";
+        };
     }
 
     public static String syncthingLogPath() {
-        return detected == StackMode.EDGENODE
-                ? (EDGENODE_ROOT + "/log/syncthing.log")
-                : "/data/data/com.termux/files/home/workstation/logs/syncthing.log";
+        return switch (detected) {
+            case EDGENODE -> EDGENODE_ROOT + "/log/syncthing.log";
+            case SHIZUKU_SHELL -> SHIZUKU_ROOT + "/log/syncthing.log";
+            default -> "/data/data/com.termux/files/home/workstation/logs/syncthing.log";
+        };
     }
 }

@@ -1,0 +1,121 @@
+#!/system/bin/sh
+# EdgeNode Non-Root Shizuku/ADB Shell Runtime Controller (uid=2000)
+BASE=/data/local/tmp/edgenode
+BB="$BASE/bin/busybox"
+RUN="$BASE/run"
+LOG="$BASE/log"
+STBIN="$BASE/bin/syncthing"
+STHOME="$BASE/syncthing"
+STLOG="$LOG/syncthing.log"
+FSPID="$RUN/fileshare.pid"
+MONPID="$RUN/mon.pid"
+CMD="${1:-status}"
+
+mkdir -p "$RUN" "$LOG" "$STHOME" /sdcard/Workstation/shared /sdcard/Workstation/obsidian_mirror /sdcard/Workstation/media/in /sdcard/Workstation/media/out /sdcard/Workstation/models 2>/dev/null || true
+
+disable_phantom_killer() {
+  /system/bin/device_config set_sync_disabled_for_tests persistent 2>/dev/null || true
+  /system/bin/device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true
+  /system/bin/settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true
+  echo "[edgenode_shell] phantom process killer disabled (max=2147483647)"
+}
+
+start_mon() {
+  if [ -f "$MONPID" ] && kill -0 "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null; then
+    echo "[edgenode_shell] telemetry already running (pid=$(cat "$MONPID"))"
+    return 0
+  fi
+  if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:18081'; then
+    echo "[edgenode_shell] 127.0.0.1:18081 already bound"
+    return 0
+  fi
+  cat > "$BASE/bin/edgenode_shell_cgi" <<'EOF'
+#!/system/bin/sh
+read -r req_line
+while IFS= read -r hdr; do
+  hdr=$(printf '%s' "$hdr" | tr -d '\r')
+  [ -z "$hdr" ] && break
+done
+body=$(/data/local/tmp/edgenode/bin/edgenode_shell_probe)
+len=$(printf '%s' "$body" | wc -c)
+printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$len" "$body"
+EOF
+  chmod 755 "$BASE/bin/edgenode_shell_cgi"
+  nohup "$BB" tcpsvd -c 8 127.0.0.1 18081 "$BASE/bin/edgenode_shell_cgi" </dev/null >/dev/null 2>&1 &
+  echo $! > "$MONPID"
+  sleep 1
+  echo "[edgenode_shell] telemetry started pid=$(cat "$MONPID") bind=127.0.0.1:18081"
+}
+
+stop_mon() {
+  [ -f "$MONPID" ] && kill "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null || true
+  rm -f "$MONPID"
+  echo "[edgenode_shell] telemetry stopped"
+}
+
+start_syncthing() {
+  if pgrep -x syncthing >/dev/null 2>&1; then
+    echo "[edgenode_shell] syncthing already running (127.0.0.1:8384)"
+    return 0
+  fi
+  [ -x "$STBIN" ] || { echo "[edgenode_shell] syncthing not installed" >&2; return 1; }
+  nohup "$STBIN" serve --home="$STHOME" --gui-address=127.0.0.1:8384 --no-browser --no-restart >>"$STLOG" 2>&1 </dev/null &
+  sleep 2
+  "$STBIN" device-id --home="$STHOME" 2>/dev/null > "$RUN/syncthing_id.cache" || true
+  pgrep -x syncthing >/dev/null 2>&1 && echo "[edgenode_shell] syncthing started (127.0.0.1:8384)" || { echo "[edgenode_shell] syncthing failed" >&2; return 1; }
+}
+
+stop_syncthing() {
+  pkill -x syncthing 2>/dev/null || true
+  echo "[edgenode_shell] syncthing stopped"
+}
+
+start_fileshare() {
+  TSIP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')
+  BIND="${TSIP:-127.0.0.1}"
+  if [ -f "$FSPID" ] && kill -0 "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null; then
+    echo "[edgenode_shell] fileshare already running (http://$BIND:8088)"
+    return 0
+  fi
+  "$BB" httpd -p "$BIND:8088" -h /sdcard/Workstation/shared
+  pid=$(pgrep -f "httpd -p $BIND:8088" | head -n 1)
+  [ -n "$pid" ] && echo "$pid" > "$FSPID"
+  echo "[edgenode_shell] fileshare started (http://$BIND:8088 -> /sdcard/Workstation/shared)"
+}
+
+stop_fileshare() {
+  [ -f "$FSPID" ] && kill "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null || true
+  pkill -f "httpd -p .*:8088" 2>/dev/null || true
+  rm -f "$FSPID"
+  echo "[edgenode_shell] fileshare stopped"
+}
+
+case "$CMD" in
+  fix-phantom) disable_phantom_killer ;;
+  usb-charge)
+    /system/bin/svc usb setScreenUnlockedFunctions 2>/dev/null || true
+    /system/bin/svc usb setFunctions 2>/dev/null || true
+    echo "[edgenode_shell] USB reset to charge-only"
+    ;;
+  mon-start) start_mon ;;
+  mon-stop) stop_mon ;;
+  syncthing-start) start_syncthing ;;
+  syncthing-stop) stop_syncthing ;;
+  fileshare-start) start_fileshare ;;
+  fileshare-stop) stop_fileshare ;;
+  guard-start) "$BASE/bin/edgenode_soft_guard" start ;;
+  guard-stop) "$BASE/bin/edgenode_soft_guard" stop ;;
+  sshd-start|sshd-stop) echo "[edgenode_shell] launch Termux and run sshd (port 8022) in non-root mode" ;;
+  powersave) /system/bin/settings put global low_power 1 2>/dev/null; echo "[edgenode_shell] Android low_power=1" ;;
+  daily|unlock) /system/bin/settings put global low_power 0 2>/dev/null; echo "[edgenode_shell] Android low_power=0" ;;
+  workstation|lock) /system/bin/cmd power set-fixed-performance-mode-enabled true 2>/dev/null || true; echo "[edgenode_shell] fixed-performance hint sent" ;;
+  status|*)
+    echo "=== EDGENODE SHIZUKU/ADB RUNTIME (uid=$(id -u)) ==="
+    echo "phantom_max=$(/system/bin/device_config get activity_manager max_phantom_processes 2>/dev/null)"
+    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
+    [ -f "$MONPID" ] && kill -0 "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null && echo "telemetry: running (:18081)" || echo "telemetry: stopped"
+    "$BASE/bin/edgenode_soft_guard" status
+    pgrep -x syncthing >/dev/null 2>&1 && echo "syncthing: running" || echo "syncthing: stopped"
+    pgrep -f "httpd -p .*:8088" >/dev/null 2>&1 && echo "fileshare: running (:8088)" || echo "fileshare: stopped"
+    ;;
+esac

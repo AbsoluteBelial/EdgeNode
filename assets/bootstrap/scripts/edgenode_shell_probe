@@ -1,0 +1,67 @@
+#!/system/bin/sh
+# EdgeNode Non-Root Telemetry Probe (Shizuku/ADB uid=2000 safe)
+BASE=/data/local/tmp/edgenode
+BB="$BASE/bin/busybox"
+
+BATT_DUMP=$(dumpsys battery 2>/dev/null)
+BATT_CAP=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/level:/{print $2; exit}')
+BATT_TEMP=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/temperature:/{print $2; exit}')
+BATT_STAT_CODE=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/status:/{print $2; exit}')
+case "$BATT_STAT_CODE" in
+  2) BATT_STAT="Charging" ;;
+  3) BATT_STAT="Discharging" ;;
+  4) BATT_STAT="Not charging" ;;
+  5) BATT_STAT="Full" ;;
+  *) BATT_STAT="Unknown" ;;
+esac
+
+SKIN_C=$(dumpsys thermalservice 2>/dev/null | "$BB" awk '/Current temperatures from HAL:/{f=1; next} f && /Temperature\{.*mType=3/{match($0,/mValue=[0-9.]+/); if(RSTART){v=substr($0,RSTART+7,RLENGTH-7); printf "%d", v*1000; exit}}')
+if [ -z "$SKIN_C" ] || [ "$SKIN_C" -le 0 ]; then
+  SKIN_C=$(( ${BATT_TEMP:-300} * 100 ))
+fi
+
+LOW_PWR=$(settings get global low_power 2>/dev/null)
+MODE="daily"
+[ "$LOW_PWR" = "1" ] && MODE="powersave"
+
+echo "SERIAL=$(getprop ro.serialno)"
+echo "MODEL=$(getprop ro.product.model)"
+echo "ANDROID=$(getprop ro.build.version.release)"
+echo "UPTIME=$(cut -d' ' -f1 /proc/uptime)"
+echo "USB_FUNC=$(/system/bin/svc usb getFunctions 2>/dev/null)"
+echo "NCM0=$(ip -4 addr show ncm0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
+echo "TS_IP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
+echo "D_SSHD=$(pgrep -x sshd | head -n1)"
+echo "D_SYNCTHING=$(pgrep -x syncthing | head -n1)"
+echo "D_FILESHARE=$(pgrep -f 'httpd -p .*:8088|http.server 8088' | head -n1)"
+echo "D_AUTO="
+echo "D_GUARD=$(cat "$BASE/run/guard.pid" 2>/dev/null | while read p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"; done)"
+echo "ST_ID=$(cat "$BASE/run/syncthing_id.cache" 2>/dev/null)"
+echo "PERF_MODE=$MODE"
+echo "PERF_LOCK="
+echo "PERF_LEASES="
+echo "THROTTLED=$([ -f "$BASE/run/throttled" ] && echo 1 || echo 0)"
+echo "P0_MAX=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+echo "P2_MAX="
+echo "P5_MAX="
+echo "P7_MAX=$(cat /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq 2>/dev/null)"
+echo "GPU_MIN="
+echo "GPU_MAX="
+echo "GPU_CUR="
+echo "UCLAMP_MIN=0"
+echo "LAT_SENS=0"
+echo "WALT_BOOST=0"
+echo "BATT_TEMP=${BATT_TEMP:-0}"
+echo "BATT_CAP=${BATT_CAP:-0}"
+echo "BATT_STAT=$BATT_STAT"
+echo "SHELL_TEMP=$SKIN_C"
+echo "DEB_VER=proot"
+echo "DEB_MOUNTED=0"
+echo "DEB_SHM=0"
+echo "VDISP_ACTIVE=$(dumpsys display 2>/dev/null | grep -q 'uniqueId="virtual:com.android.shell,2000,scrcpy' && echo 1 || echo 0)"
+echo "FFMPEG_ACTIVE=$(pgrep -x ffmpeg >/dev/null 2>&1 && echo 1 || echo 0)"
+echo "MEM_INFO=$("$BB" awk '/MemTotal:|MemAvailable:|SwapTotal:|SwapFree:/{gsub(/:/,"",$1); printf "%s=%s ",$1,$2}' /proc/meminfo)"
+echo "UFS_INFO=$(df -h /data | "$BB" awk 'NR==2{printf "%s %s %s %s",$2,$3,$4,$5}')"
+echo "OBS_FILES=$(find /sdcard/Workstation/obsidian_mirror -type f 2>/dev/null | wc -l)"
+echo "MEDIA_IN=$(ls -1 /sdcard/Workstation/media/in 2>/dev/null | wc -l)"
+echo "MEDIA_OUT=$(ls -1 /sdcard/Workstation/media/out 2>/dev/null | wc -l)"

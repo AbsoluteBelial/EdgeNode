@@ -16,6 +16,7 @@ import com.op12.workstation.domain.BootstrapPlan;
 import com.op12.workstation.domain.BootstrapPlan.DeployOptions;
 import com.op12.workstation.domain.BootstrapPlan.MirrorMode;
 import com.op12.workstation.domain.BootstrapPlan.PreflightReport;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.BootstrapPlan.StackMode;
 import com.op12.workstation.domain.BootstrapPlan.StepId;
 import com.op12.workstation.domain.BootstrapPlan.StepStatus;
@@ -33,7 +34,7 @@ public final class DeployWizardView extends LinearLayout {
         void onCleanUninstall();
         void onPasteSshKey(EditText target);
         void onCopyLogs(String logs);
-        void onOpenApatch();
+        void onAuthorizePrivilege();
     }
 
     private static final class StepRow {
@@ -136,7 +137,7 @@ public final class DeployWizardView extends LinearLayout {
 
         btnOpenApatch = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         btnOpenApatch.setVisibility(GONE);
-        btnOpenApatch.setOnClickListener(v -> callbacks.onOpenApatch());
+        btnOpenApatch.setOnClickListener(v -> callbacks.onAuthorizePrivilege());
         preActions.addView(btnOpenApatch);
         preCard.addView(preActions);
         body.addView(preCard);
@@ -336,9 +337,14 @@ public final class DeployWizardView extends LinearLayout {
                 r.abi, r.arm64Ok ? "OK" : "UNSUPPORTED", r.androidVersion));
         txtPreArch.setTextColor(r.arm64Ok ? DesignSystem.TEXT_PRIMARY : DesignSystem.ERR);
 
-        txtPreRoot.setText(I18n.t("Root 管理器: ", "Root Manager: ") + r.rootManager);
-        txtPreRoot.setTextColor(r.rootGranted ? DesignSystem.OK : DesignSystem.ERR);
-        btnOpenApatch.setVisibility(r.rootGranted ? GONE : VISIBLE);
+        txtPreRoot.setText(I18n.t("提权通道: ", "Privilege: ") + r.privilegeDetail);
+        txtPreRoot.setTextColor(r.privilegeMode.hasShell()
+                ? (r.privilegeMode == PrivilegeMode.ROOT ? DesignSystem.OK : DesignSystem.ACCENT)
+                : DesignSystem.ERR);
+        btnOpenApatch.setText(r.shizukuAlive
+                ? I18n.t("授权 Shizuku", "Authorize Shizuku")
+                : I18n.t("打开 Root / Shizuku", "Open Root / Shizuku"));
+        btnOpenApatch.setVisibility(r.privilegeMode.hasShell() ? GONE : VISIBLE);
 
         txtPreDisk.setText(String.format(Locale.US,
                 I18n.t("可用空间: %.1f GB (%s) · 离线包: %s", "Free /data: %.1f GB (%s) · Local pkg: %s"),
@@ -414,9 +420,16 @@ public final class DeployWizardView extends LinearLayout {
         }
         boolean ready = lastReport == null || lastReport.readyToDeploy();
         boolean existing = lastReport != null && lastReport.stackMode != StackMode.NONE;
-        btnDeploy.setText(existing
-                ? I18n.t("增量部署 / 修复与升级全部服务", "Deploy / Repair & Upgrade Services")
-                : I18n.t("一键部署全部服务（全新初始化）", "One-Tap Deploy All Services"));
+        boolean shizukuOnly = lastReport != null && lastReport.privilegeMode == PrivilegeMode.SHIZUKU;
+        if (shizukuOnly) {
+            btnDeploy.setText(existing
+                    ? I18n.t("增量修复 Shizuku 免 Root 服务栈", "Repair Shizuku Non-Root Stack")
+                    : I18n.t("一键部署 Shizuku 免 Root 服务栈", "One-Tap Deploy via Shizuku (Non-Root)"));
+        } else {
+            btnDeploy.setText(existing
+                    ? I18n.t("增量部署 / 修复与升级全部服务", "Deploy / Repair & Upgrade Services")
+                    : I18n.t("一键部署全部服务（全新初始化）", "One-Tap Deploy All Services"));
+        }
         btnDeploy.setBackground(DesignSystem.box(getContext(), DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT, DesignSystem.CONTROL_RADIUS_DP, 1));
         btnDeploy.setTextColor(DesignSystem.TEXT_PRIMARY);
         btnDeploy.setEnabled(ready);

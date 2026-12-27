@@ -4,6 +4,7 @@ import com.op12.workstation.data.RuntimeLocator;
 import com.op12.workstation.domain.BootstrapPlan;
 import com.op12.workstation.domain.BootstrapPlan.MirrorMode;
 import com.op12.workstation.domain.BootstrapPlan.PreflightReport;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.BootstrapPlan.StackMode;
 import java.util.List;
 import java.util.Map;
@@ -37,24 +38,36 @@ public final class BootstrapPlanTest {
             String gh = "{\"assets\":[{\"browser_download_url\":\"https://github.com/syncthing/syncthing/releases/download/v2.0.0/syncthing-linux-arm64-v2.0.0.tar.gz\"}]}";
             TestRunner.assertTrue(BootstrapPlan.parseSyncthingAssetUrl(gh).contains("syncthing-linux-arm64"), "stUrl");
 
-            String hw = "# comment\nHW_MODEL=\"PJD110\"\nHW_SOC=\"pineapple\"\nBYPASS_NODE=\"/sys/class/oplus_chg/battery/mmi_charging_enable\"\n";
+            String hw = "# comment\nHW_MODEL=\"PJD110\"\nHW_SOC=\"pineapple\"\n";
             Map<String, String> parsed = BootstrapPlan.parseHardwareEnv(hw);
             TestRunner.assertEquals("PJD110", parsed.get("HW_MODEL"), "hwModel");
             TestRunner.assertEquals("pineapple", parsed.get("HW_SOC"), "hwSoc");
         });
 
-        TestRunner.run("PreflightReport readiness and RuntimeLocator dual-stack routing work cleanly", () -> {
-            PreflightReport ok = new PreflightReport("arm64-v8a", true, "16", true, "APatch", 120.5,
+        TestRunner.run("PrivilegeMode, Shizuku readiness, root-only gating, and 3-stack RuntimeLocator work cleanly", () -> {
+            PreflightReport rootOk = new PreflightReport("arm64-v8a", true, "16", PrivilegeMode.ROOT, false, "APatch", 120.5,
                     StackMode.NONE, true, true, true, "", "");
-            PreflightReport noRoot = new PreflightReport("arm64-v8a", true, "16", false, "Denied", 120.5,
+            PreflightReport shizukuOk = new PreflightReport("arm64-v8a", true, "16", PrivilegeMode.SHIZUKU, true, "Shizuku", 80.0,
+                    StackMode.NONE, false, true, false, "", "");
+            PreflightReport none = new PreflightReport("arm64-v8a", true, "16", PrivilegeMode.NONE, false, "None", 80.0,
                     StackMode.NONE, false, false, false, "", "");
-            TestRunner.assertTrue(ok.readyToDeploy(), "readyOk");
-            TestRunner.assertFalse(noRoot.readyToDeploy(), "noRootBlocked");
+            TestRunner.assertTrue(rootOk.readyToDeploy(), "rootReady");
+            TestRunner.assertTrue(shizukuOk.readyToDeploy(), "shizukuReady");
+            TestRunner.assertFalse(none.readyToDeploy(), "noneBlocked");
+
+            TestRunner.assertTrue(BootstrapPlan.requiresRootOnly("deb:sysinfo"), "debNeedsRoot");
+            TestRunner.assertTrue(BootstrapPlan.requiresRootOnly("perf:workstation"), "perfNeedsRoot");
+            TestRunner.assertFalse(BootstrapPlan.requiresRootOnly("usb:reset"), "usbWorksShizuku");
+            TestRunner.assertFalse(BootstrapPlan.requiresRootOnly("svc:fileshare-start"), "fileshareWorksShizuku");
+            TestRunner.assertFalse(BootstrapPlan.requiresRootOnly("sys:fix-phantom"), "phantomWorksShizuku");
 
             RuntimeLocator.setDetected(StackMode.LEGACY_OP12);
             TestRunner.assertEquals(RuntimeLocator.LEGACY_CTL, RuntimeLocator.ctlBin(), "legacyCtl");
             RuntimeLocator.setDetected(StackMode.EDGENODE);
-            TestRunner.assertEquals(RuntimeLocator.EDGENODE_CTL, RuntimeLocator.ctlBin(), "universalCtl");
+            TestRunner.assertEquals(RuntimeLocator.EDGENODE_CTL, RuntimeLocator.ctlBin(), "rootCtl");
+            RuntimeLocator.setDetected(StackMode.SHIZUKU_SHELL);
+            TestRunner.assertEquals(RuntimeLocator.SHIZUKU_CTL, RuntimeLocator.ctlBin(), "shizukuCtl");
+            TestRunner.assertEquals(RuntimeLocator.SHIZUKU_PROBE, RuntimeLocator.probeBin(), "shizukuProbe");
             RuntimeLocator.setDetected(StackMode.LEGACY_OP12);
         });
     }

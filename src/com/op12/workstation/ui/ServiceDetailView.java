@@ -12,6 +12,8 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.op12.workstation.domain.BootstrapPlan;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.ServiceCatalogMapper;
 import com.op12.workstation.domain.ServiceGuideCatalog;
 import com.op12.workstation.model.ServiceGuide;
@@ -31,7 +33,7 @@ public final class ServiceDetailView extends LinearLayout {
         void onPinSnippet(String command);
         void onRemoveSnippet(String command);
         void onCopyOutput(String output);
-        void onOpenApatch();
+        void onAuthorizePrivilege();
     }
 
     private final Callbacks callbacks;
@@ -41,7 +43,7 @@ public final class ServiceDetailView extends LinearLayout {
     private final GradientDrawable statusDotBg;
 
     private String currentServiceId = "";
-    private boolean rootGranted = false;
+    private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
     private TelemetrySnapshot lastSnapshot = null;
     private String lastStructureKey = "";
     private TextView liveDetailView = null;
@@ -158,9 +160,9 @@ public final class ServiceDetailView extends LinearLayout {
         }
     }
 
-    public void open(String serviceId, TelemetrySnapshot snapshot, boolean rootGranted) {
+    public void open(String serviceId, TelemetrySnapshot snapshot, PrivilegeMode mode) {
         this.currentServiceId = serviceId;
-        this.rootGranted = rootGranted;
+        this.privilegeMode = mode == null ? PrivilegeMode.NONE : mode;
         this.lastSnapshot = snapshot;
         this.outputCard.setVisibility(GONE);
         this.lastStructureKey = "";
@@ -175,8 +177,8 @@ public final class ServiceDetailView extends LinearLayout {
         }
     }
 
-    public void setRootGranted(boolean granted) {
-        this.rootGranted = granted;
+    public void setPrivilegeMode(PrivilegeMode mode) {
+        this.privilegeMode = mode == null ? PrivilegeMode.NONE : mode;
         if (!currentServiceId.isEmpty() && getVisibility() == VISIBLE) {
             lastStructureKey = "";
             syncContent();
@@ -219,7 +221,7 @@ public final class ServiceDetailView extends LinearLayout {
             case "op12_auto" -> s != null && s.autoRunning;
             default -> false;
         };
-        return currentServiceId + "|" + I18n.get().code + "|" + rootGranted + "|" + stateFlag
+        return currentServiceId + "|" + I18n.get().code + "|" + privilegeMode + "|" + stateFlag
                 + "|" + pinnedSnippets.hashCode() + "|" + commandHistory.size();
     }
 
@@ -330,7 +332,8 @@ public final class ServiceDetailView extends LinearLayout {
             input.setBackground(DesignSystem.box(ctx, DesignSystem.BG, DesignSystem.BORDER_SUBTLE, 8, 1));
             input.setPadding(DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 9), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 9));
             input.setText(lastDraftCommand);
-            input.setEnabled(rootGranted);
+            boolean rootOk = privilegeMode.hasRoot();
+            input.setEnabled(rootOk);
             customDebianInput = input;
 
             Runnable submit = () -> {
@@ -359,10 +362,10 @@ public final class ServiceDetailView extends LinearLayout {
                 }
             });
 
-            TextView btnRun = DesignSystem.btn(ctx, I18n.t("执行", "Run"), rootGranted);
+            TextView btnRun = DesignSystem.btn(ctx, I18n.t("执行", "Run"), rootOk);
             btnRun.setPadding(DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 10), DesignSystem.dp(ctx, 14), DesignSystem.dp(ctx, 10));
-            btnRun.setEnabled(rootGranted);
-            btnRun.setAlpha(rootGranted ? 1f : 0.45f);
+            btnRun.setEnabled(rootOk);
+            btnRun.setAlpha(rootOk ? 1f : 0.45f);
             btnRun.setOnClickListener(v -> submit.run());
 
             LayoutParams inLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -376,21 +379,24 @@ public final class ServiceDetailView extends LinearLayout {
             body.addView(labCard);
         }
 
-        // 5. APatch Root Unlock Guidance
-        if (needsRootHint && !rootGranted) {
+        // 5. Privilege Guidance Card when Root/Shizuku missing
+        if (needsRootHint && !privilegeMode.hasRoot()) {
             LinearLayout authCard = DesignSystem.card(ctx, 14, 14);
             authCard.setBackground(DesignSystem.box(ctx, DesignSystem.SURFACE_ELEVATED, DesignSystem.ACCENT_DEEP, DesignSystem.CARD_RADIUS_DP, 1));
             LinearLayout row = DesignSystem.row(ctx);
             row.setGravity(Gravity.CENTER_VERTICAL);
             TextView msg = DesignSystem.tv(ctx,
-                    I18n.t("灰色项需 Root：打开 APatch -> 超级用户 -> 启用 EdgeNode",
-                            "Disabled actions need Root: APatch -> Superuser -> Enable EdgeNode"),
+                    privilegeMode == PrivilegeMode.SHIZUKU
+                            ? I18n.t("Shizuku 模式下仅亮起免 Root 操作；原生 Debian chroot 与内核调频需 Root",
+                                    "Shizuku mode unlocks non-root ops; native Debian chroot & kernel tuning need Root")
+                            : I18n.t("灰色项需 Root 或 Shizuku：授权后即可直接执行",
+                                    "Disabled actions need Root or Shizuku authorization"),
                     11.5f, DesignSystem.TEXT_SECONDARY, false);
             row.addView(msg, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView btnAp = DesignSystem.chip(ctx, I18n.t("打开 APatch", "Open APatch"),
                     DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
-            btnAp.setOnClickListener(v -> callbacks.onOpenApatch());
+            btnAp.setOnClickListener(v -> callbacks.onAuthorizePrivilege());
             LayoutParams apLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             apLp.leftMargin = DesignSystem.dp(ctx, 10);
             row.addView(btnAp, apLp);
@@ -410,8 +416,8 @@ public final class ServiceDetailView extends LinearLayout {
                     pinned ? DesignSystem.ACCENT_DEEP : DesignSystem.HAIRLINE);
             chip.setTypeface(android.graphics.Typeface.MONOSPACE);
             chip.setTextSize(11f);
-            chip.setEnabled(rootGranted);
-            chip.setAlpha(rootGranted ? 1f : 0.45f);
+            chip.setEnabled(privilegeMode.hasRoot());
+            chip.setAlpha(privilegeMode.hasRoot() ? 1f : 0.45f);
             chip.setOnClickListener(v -> {
                 if (customDebianInput != null) customDebianInput.setText(cmd);
                 callbacks.onRunCustomDebian(cmd);
@@ -468,7 +474,9 @@ public final class ServiceDetailView extends LinearLayout {
     }
 
     private View buildActionBtn(Context ctx, EntryAction action) {
-        boolean enabled = action.type != ActionType.ROOT_ACTION || rootGranted;
+        boolean enabled = action.type != ActionType.ROOT_ACTION
+                || privilegeMode.hasRoot()
+                || (privilegeMode.hasShell() && !BootstrapPlan.requiresRootOnly(action.target));
         TextView tv = DesignSystem.btn(ctx, action.label, enabled && action.accent);
         if (!enabled) {
             tv.setTextColor(DesignSystem.TEXT_TERTIARY);

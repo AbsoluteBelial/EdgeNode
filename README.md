@@ -2,7 +2,9 @@
 
 [简体中文](README.zh-CN.md) | English
 
-**EdgeNode** is a lightweight (~1 MB), zero-dependency native Android ARM64 edge workstation console and **one-tap service provisioner** for rooted Android devices (**APatch / KernelSU / Magisk**).
+**EdgeNode** is a lightweight (~1 MB), zero-dependency native Android ARM64 edge workstation console and **one-tap service provisioner** supporting both **Root (APatch / KernelSU / Magisk)** and **Non-Root Shizuku / ADB (`uid=2000`)**.
+
+- **Shizuku Non-Root Mode (`v4.1+`)**: Zero-dependency native Shizuku v13 Binder IPC (`ShizukuBridge` + `EdgeShizukuProvider`), dedicated `/data/local/tmp/edgenode` shell stack (`SHIZUKU_SHELL`), automatic Android 12+ Phantom Process Killer bypass (`max_phantom_processes=2147483647`), and software thermal load-shedding guard (`edgenode_soft_guard`: auto-pauses heavy `ffmpeg`/`syncthing` workloads at `>=43.5°C` and resumes `<=40.0°C`).
 
 Install one APK on any rooted ARM64 Android phone (Android 12–16), grant Root, and deploy a full self-hosted Linux + sync + media + thermal-guarded edge workstation in one tap.
 

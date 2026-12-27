@@ -2,7 +2,9 @@
 
 简体中文 | [English](README.md)
 
-**EdgeNode** 是一款极致轻量（约 1 MB）、零第三方依赖的原生 Android ARM64 边缘工作站控制台与**全新手机一键部署引擎**，全面兼容 **APatch / KernelSU / Magisk**。
+**EdgeNode** 是一款极致轻量（约 1 MB）、零第三方依赖的原生 Android ARM64 边缘工作站控制台与**全新手机一键部署引擎**，同时支持 **Root（APatch / KernelSU / Magisk）** 与 **免 Root Shizuku / ADB 提权模式（`uid=2000`）**。
+
+- **Shizuku 免 Root 提权模式（`v4.1+`）**：零 AAR 依赖原生 Shizuku v13 Binder IPC（`ShizukuBridge` + `EdgeShizukuProvider`），独立 `/data/local/tmp/edgenode` 运行栈（`SHIZUKU_SHELL`），部署自动解除 Android 12+ 幽灵进程查杀限制（`max_phantom_processes=2147483647`），内置软件级高温降载守护（`edgenode_soft_guard`：`>=43.5°C` 自动挂起 `ffmpeg`/`syncthing` 并推送系统通知，`<=40.0°C` 自动恢复）。
 
 在任意已 Root 的 ARM64 Android 手机（Android 12–16）上安装单个 APK 并授予 Root，即可一键自动探测硬件并部署完整的本地 Linux、分布式同步、私有文件网关、温控旁路与自适应性能调度栈。
 

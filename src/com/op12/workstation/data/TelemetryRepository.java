@@ -1,6 +1,9 @@
 package com.op12.workstation.data;
 
+import com.op12.workstation.domain.BootstrapPlan;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.shizuku.ShizukuBridge;
 import com.op12.workstation.util.I18n;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -15,8 +18,8 @@ public final class TelemetryRepository {
     private static final String LOOPBACK_STATUS_URL = "http://127.0.0.1:18081/status";
     private static final int CONNECT_TIMEOUT_MS = 1200;
     private static final int READ_TIMEOUT_MS = 4000;
-    private static final long DEFAULT_SU_TIMEOUT_SEC = 10L;
-    private static final long LONG_SU_TIMEOUT_SEC = 35L;
+    private static final long DEFAULT_TIMEOUT_SEC = 10L;
+    private static final long LONG_TIMEOUT_SEC = 35L;
     private static final int MAX_OUTPUT_BYTES = 16384;
 
     private static final String TERMUX_ENV =
@@ -37,6 +40,7 @@ public final class TelemetryRepository {
     }
 
     private final byte[] ioBuf = new byte[4096];
+    private volatile PrivilegeMode privilegeMode = PrivilegeMode.NONE;
 
     private static String resolveAllowedCommand(String actionKey) {
         String ctl = RuntimeLocator.ctlBin();
@@ -78,11 +82,30 @@ public final class TelemetryRepository {
 
             case "sys:doctor" -> ctl + " status";
             case "sys:top" -> "echo '=== TOP CPU ==='; top -b -n 1 -m 10 -s 2 -o PID,%CPU,RES,NAME 2>/dev/null | head -n 16; echo '=== LISTEN PORTS ==='; ss -tln 2>/dev/null | head -n 12";
+            case "sys:fix-phantom" -> "/system/bin/device_config set_sync_disabled_for_tests persistent 2>/dev/null; /system/bin/device_config put activity_manager max_phantom_processes 2147483647 && /system/bin/settings put global settings_enable_monitor_phantom_procs false && echo 'Phantom Process Killer disabled (max=2147483647)'";
             case "log:auto" -> "tail -n 18 " + RuntimeLocator.autoLogPath() + " 2>/dev/null || echo 'No scheduler log'";
             case "log:guard" -> "tail -n 18 " + RuntimeLocator.guardLogPath() + " 2>/dev/null || echo 'No thermal log'";
             case "log:syncthing" -> "tail -n 16 " + RuntimeLocator.syncthingLogPath() + " 2>/dev/null || echo 'No syncthing log'";
             default -> null;
         };
+    }
+
+    public PrivilegeMode probePrivilegeMode() {
+        ExecOut suRes = runSuCommand("id", 4L);
+        if (suRes.ok && suRes.output.contains("uid=0")) {
+            privilegeMode = PrivilegeMode.ROOT;
+            return privilegeMode;
+        }
+        if (ShizukuBridge.isPermissionGranted()) {
+            privilegeMode = ShizukuBridge.getServerUid() == 0 ? PrivilegeMode.ROOT : PrivilegeMode.SHIZUKU;
+            return privilegeMode;
+        }
+        privilegeMode = PrivilegeMode.NONE;
+        return privilegeMode;
+    }
+
+    public PrivilegeMode getPrivilegeMode() {
+        return privilegeMode;
     }
 
     public TelemetrySnapshot fetchSnapshot() throws IOException {
@@ -97,23 +120,30 @@ public final class TelemetryRepository {
             loopbackErr = ex;
         }
 
-        SuResult suRes = runSuCommand(RuntimeLocator.probeBin(), DEFAULT_SU_TIMEOUT_SEC);
-        if (suRes.ok && !suRes.output.isEmpty()) {
-            return TelemetryParser.parse(suRes.output, "su-direct", now);
+        if (privilegeMode.hasShell()) {
+            ActionResult direct = runPrivileged(RuntimeLocator.probeBin(), DEFAULT_TIMEOUT_SEC);
+            if (direct.ok && !direct.message.isEmpty()) {
+                return TelemetryParser.parse(direct.message, privilegeMode == PrivilegeMode.SHIZUKU ? "shizuku-direct" : "su-direct", now);
+            }
         }
 
         String detail = loopbackErr != null ? loopbackErr.getMessage() : "Empty payload";
         throw new IOException(I18n.t("遥测桥接 (127.0.0.1:18081) 离线：", "Telemetry bridge offline: ") + detail);
     }
 
-    public boolean probeRootAccess() {
-        SuResult res = runSuCommand("id", 5L);
-        return res.ok && res.output.contains("uid=0");
-    }
-
-    public ActionResult runRawRoot(String command, long timeoutSec) {
-        SuResult res = runSuCommand(command, timeoutSec);
-        return new ActionResult(res.ok, res.output);
+    public ActionResult runPrivileged(String command, long timeoutSec) {
+        if (privilegeMode == PrivilegeMode.ROOT) {
+            ExecOut su = runSuCommand(command, timeoutSec);
+            if (su.ok || !ShizukuBridge.isPermissionGranted()) {
+                return new ActionResult(su.ok, su.output);
+            }
+        }
+        if (ShizukuBridge.isPermissionGranted()) {
+            ShizukuBridge.ExecResult sr = ShizukuBridge.exec(command, timeoutSec);
+            return new ActionResult(sr.ok, sr.output);
+        }
+        ExecOut fallback = runSuCommand(command, timeoutSec);
+        return new ActionResult(fallback.ok, fallback.output);
     }
 
     public ActionResult executeAllowedAction(String actionKey) {
@@ -121,36 +151,43 @@ public final class TelemetryRepository {
         if (cmd == null) {
             return new ActionResult(false, I18n.t("拒绝非白名单指令：", "Blocked non-allowlisted action: ") + actionKey);
         }
+        if (privilegeMode == PrivilegeMode.SHIZUKU && BootstrapPlan.requiresRootOnly(actionKey)) {
+            return new ActionResult(false, I18n.t("当前为 Shizuku 免 Root 模式，此操作需 Root 权限",
+                    "Root required (unavailable in Shizuku non-root mode)"));
+        }
         long timeout = ("deb:apt-update".equals(actionKey) || "media:batch-hevc".equals(actionKey)
                 || "svc:syncthing-restart".equals(actionKey))
-                ? LONG_SU_TIMEOUT_SEC
-                : DEFAULT_SU_TIMEOUT_SEC;
-        SuResult res = runSuCommand(cmd, timeout);
+                ? LONG_TIMEOUT_SEC : DEFAULT_TIMEOUT_SEC;
+        ActionResult res = runPrivileged(cmd, timeout);
         if (!res.ok) {
-            String hint = res.output.isEmpty()
-                    ? I18n.t("未获取 Root 授权或命令超时", "Root denied or command timed out")
-                    : res.output;
+            String hint = res.message.isEmpty()
+                    ? I18n.t("未获取 Root / Shizuku 授权或命令超时", "Root/Shizuku denied or timed out")
+                    : res.message;
             return new ActionResult(false, hint);
         }
-        String trimmed = res.output.trim();
+        String trimmed = res.message.trim();
         return new ActionResult(true, trimmed.isEmpty() ? ("OK: " + actionKey) : trimmed);
     }
 
     public ActionResult executeDebianCustomCommand(String userCommand) {
+        if (privilegeMode != PrivilegeMode.ROOT) {
+            return new ActionResult(false, I18n.t("原生 Debian chroot 需要 Root（免 Root 请使用 Termux + proot-distro）",
+                    "Native Debian chroot needs Root (use Termux + proot-distro without Root)"));
+        }
         String trimmed = userCommand == null ? "" : userCommand.trim();
         if (trimmed.isEmpty()) {
             return new ActionResult(false, I18n.t("请输入 Debian 命令", "Enter a Debian command"));
         }
         String b64 = Base64.getEncoder().encodeToString(trimmed.getBytes(StandardCharsets.UTF_8));
         String wrapped = RuntimeLocator.debianBin() + " exec \"echo '" + b64 + "' | base64 -d | sh\"";
-        SuResult res = runSuCommand(wrapped, LONG_SU_TIMEOUT_SEC);
+        ActionResult res = runPrivileged(wrapped, LONG_TIMEOUT_SEC);
         if (!res.ok) {
-            String msg = res.output.isEmpty()
+            String msg = res.message.isEmpty()
                     ? I18n.t("执行失败（请确认 Root 已授权）", "Execution failed (verify Root grant)")
-                    : res.output;
+                    : res.message;
             return new ActionResult(false, msg);
         }
-        String out = res.output.trim();
+        String out = res.message.trim();
         return new ActionResult(true, out.isEmpty() ? I18n.t("(执行成功，无输出)", "(Succeeded with no output)") : out);
     }
 
@@ -162,16 +199,14 @@ public final class TelemetryRepository {
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setUseCaches(false);
             int code = conn.getResponseCode();
-            if (code != 200) {
-                throw new IOException("HTTP " + code);
-            }
+            if (code != 200) throw new IOException("HTTP " + code);
             return readStreamFast(conn.getInputStream(), ioBuf).trim();
         } finally {
             conn.disconnect();
         }
     }
 
-    private static SuResult runSuCommand(String command, long timeoutSec) {
+    private static ExecOut runSuCommand(String command, long timeoutSec) {
         Process proc = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", command);
@@ -194,19 +229,15 @@ public final class TelemetryRepository {
                 reader.join(500L);
                 String partial = holder[0].trim();
                 String msg = I18n.t("超时 (" + timeoutSec + "s，已自动终止)", "Timed out (" + timeoutSec + "s, terminated)");
-                return new SuResult(false, partial.isEmpty() ? msg : (partial + "\n" + msg));
+                return new ExecOut(false, partial.isEmpty() ? msg : (partial + "\n" + msg));
             }
             reader.join(1000L);
-            return new SuResult(proc.exitValue() == 0, holder[0].trim());
+            return new ExecOut(proc.exitValue() == 0, holder[0].trim());
         } catch (IOException | InterruptedException ex) {
-            if (ex instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return new SuResult(false, "");
+            if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+            return new ExecOut(false, "");
         } finally {
-            if (proc != null) {
-                proc.destroy();
-            }
+            if (proc != null) proc.destroy();
         }
     }
 
@@ -215,20 +246,18 @@ public final class TelemetryRepository {
         try (InputStream s = in) {
             int n;
             while ((n = s.read(buf)) != -1) {
-                int remaining = MAX_OUTPUT_BYTES - out.size();
-                if (remaining > 0) {
-                    out.write(buf, 0, Math.min(n, remaining));
-                }
+                int rem = MAX_OUTPUT_BYTES - out.size();
+                if (rem > 0) out.write(buf, 0, Math.min(n, rem));
             }
         }
         return out.toString(StandardCharsets.UTF_8);
     }
 
-    private static final class SuResult {
+    private static final class ExecOut {
         final boolean ok;
         final String output;
 
-        SuResult(boolean ok, String output) {
+        ExecOut(boolean ok, String output) {
             this.ok = ok;
             this.output = output;
         }

@@ -9,6 +9,8 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.op12.workstation.domain.BootstrapPlan;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.ServiceCatalogMapper;
 import com.op12.workstation.model.ServiceItem;
 import com.op12.workstation.model.TelemetrySnapshot;
@@ -60,7 +62,7 @@ public final class ServicesView extends ScrollView {
     private final Map<String, RowHolder> holders = new HashMap<>(12);
     private final List<RowHolder> orderedHolders = new ArrayList<>(12);
     private boolean skeletonBuilt = false;
-    private boolean rootGranted = false;
+    private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
     private int filterMode = 0; // 0=All, 1=Running/Active, 2=Idle/Stopped/Alert/Deferred
 
     public ServicesView(Context ctx, Callbacks callbacks) {
@@ -108,8 +110,8 @@ public final class ServicesView extends ScrollView {
         updateFilterStyle();
     }
 
-    public void setRootGranted(boolean granted) {
-        this.rootGranted = granted;
+    public void setPrivilegeMode(PrivilegeMode mode) {
+        this.privilegeMode = mode == null ? PrivilegeMode.NONE : mode;
         for (RowHolder h : orderedHolders) {
             updateQuickBtnEnabled(h);
         }
@@ -289,8 +291,10 @@ public final class ServicesView extends ScrollView {
     }
 
     private void updateQuickBtnEnabled(RowHolder h) {
-        boolean needsRoot = h.boundActionKey.startsWith("svc:");
-        boolean enabled = !needsRoot || rootGranted;
+        boolean needsPriv = h.boundActionKey.startsWith("svc:");
+        boolean enabled = !needsPriv
+                || privilegeMode.hasRoot()
+                || (privilegeMode.hasShell() && !BootstrapPlan.requiresRootOnly(h.boundActionKey));
         h.quickBtn.setEnabled(enabled);
         h.quickBtn.setAlpha(enabled ? 1f : 0.42f);
     }

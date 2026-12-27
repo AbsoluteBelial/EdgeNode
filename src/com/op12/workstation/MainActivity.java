@@ -25,12 +25,14 @@ import com.op12.workstation.data.ProvisioningEngine;
 import com.op12.workstation.domain.BootstrapPlan;
 import com.op12.workstation.domain.BootstrapPlan.DeployOptions;
 import com.op12.workstation.domain.BootstrapPlan.PreflightReport;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.BootstrapPlan.StackMode;
 import com.op12.workstation.domain.BootstrapPlan.StepId;
 import com.op12.workstation.domain.BootstrapPlan.StepStatus;
 import com.op12.workstation.domain.DiagnosticsFormatter;
 import com.op12.workstation.model.ServiceGuide.EntryAction;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.shizuku.ShizukuBridge;
 import com.op12.workstation.ui.BottomNavBar;
 import com.op12.workstation.ui.ControlView;
 import com.op12.workstation.ui.DeployWizardView;
@@ -86,7 +88,11 @@ public final class MainActivity extends Activity implements MonitorController.Li
         detailView.setPinnedSnippets(loadStringList(KEY_SNIPPETS));
         detailView.setCommandHistory(loadStringList(KEY_HIST));
         registerBackNavigation();
-        controller.probeRoot();
+        ShizukuBridge.setListener((alive, granted) -> runOnUiThread(() -> {
+            controller.probePrivilege();
+            runPreflightAsync(false);
+        }));
+        controller.probePrivilege();
         runPreflightAsync(true);
     }
 
@@ -108,6 +114,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
+        ShizukuBridge.setListener(null);
         provisioning.cancel();
         deployExecutor.shutdownNow();
         controller.shutdown();
@@ -201,8 +208,8 @@ public final class MainActivity extends Activity implements MonitorController.Li
             }
 
             @Override
-            public void onOpenApatch() {
-                launchPackage("me.bmax.apatch", "APatch");
+            public void onAuthorizePrivilege() {
+                requestShizukuOrApatch();
             }
         });
         detailView.setVisibility(View.GONE);
@@ -248,8 +255,8 @@ public final class MainActivity extends Activity implements MonitorController.Li
             }
 
             @Override
-            public void onOpenApatch() {
-                launchPackage("me.bmax.apatch", "APatch");
+            public void onAuthorizePrivilege() {
+                requestShizukuOrApatch();
             }
         });
         deployView.setVisibility(View.GONE);
@@ -379,7 +386,7 @@ public final class MainActivity extends Activity implements MonitorController.Li
     }
 
     private void openServiceDetail(String serviceId) {
-        detailView.open(serviceId, controller.getLastSnapshot(), controller.isRootGranted());
+        detailView.open(serviceId, controller.getLastSnapshot(), controller.getPrivilegeMode());
         Motion.pushDetail(mainShell, detailView);
     }
 
@@ -426,8 +433,12 @@ public final class MainActivity extends Activity implements MonitorController.Li
             copyToClipboard("Diagnostics Output", label, I18n.t("已复制巡检结果", "Copied inspection output"));
             return;
         }
+        if ("ui:auth-shizuku".equals(actionKey)) {
+            requestShizukuOrApatch();
+            return;
+        }
         if ("ui:open-apatch".equals(actionKey)) {
-            launchPackage("me.bmax.apatch", "APatch");
+            requestShizukuOrApatch();
             return;
         }
         if ("ui:open-deploy".equals(actionKey)) {
@@ -524,6 +535,19 @@ public final class MainActivity extends Activity implements MonitorController.Li
             prefs.edit().putString(KEY_SNIPPETS, String.join("\n", list)).apply();
             detailView.setPinnedSnippets(list);
             Toast.makeText(this, I18n.t("已移除收藏: ", "Removed snippet: ") + cmd, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void requestShizukuOrApatch() {
+        if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isPermissionGranted()) {
+            if (ShizukuBridge.requestPermission(1001)) return;
+        }
+        if (getPackageManager().getLaunchIntentForPackage("me.bmax.apatch") != null) {
+            launchPackage("me.bmax.apatch", "APatch");
+        } else if (getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api") != null) {
+            launchPackage("moe.shizuku.privileged.api", "Shizuku");
+        } else {
+            Toast.makeText(this, I18n.t("请安装并启动 Shizuku 或 APatch / Magisk", "Install & start Shizuku or APatch/Magisk"), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -643,10 +667,10 @@ public final class MainActivity extends Activity implements MonitorController.Li
     }
 
     @Override
-    public void onRootState(boolean granted) {
-        servicesView.setRootGranted(granted);
-        controlView.setRootGranted(granted);
-        detailView.setRootGranted(granted);
+    public void onPrivilegeState(PrivilegeMode mode, boolean shizukuAlive) {
+        servicesView.setPrivilegeMode(mode);
+        controlView.setPrivilegeMode(mode, shizukuAlive);
+        detailView.setPrivilegeMode(mode);
     }
 
     @Override

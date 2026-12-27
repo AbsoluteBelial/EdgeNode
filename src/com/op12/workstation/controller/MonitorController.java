@@ -3,7 +3,9 @@ package com.op12.workstation.controller;
 import android.os.Handler;
 import android.os.Looper;
 import com.op12.workstation.data.TelemetryRepository;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.shizuku.ShizukuBridge;
 import com.op12.workstation.util.I18n;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -20,7 +22,7 @@ public final class MonitorController {
     public interface Listener {
         void onSnapshot(TelemetrySnapshot snapshot);
         void onError(String message);
-        void onRootState(boolean granted);
+        void onPrivilegeState(PrivilegeMode mode, boolean shizukuAlive);
         void onLogUpdated(List<String> recentLogs);
     }
 
@@ -36,7 +38,7 @@ public final class MonitorController {
 
     private ScheduledFuture<?> pollTask;
     private int intervalIdx = 1;
-    private boolean rootGranted = false;
+    private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
     private TelemetrySnapshot lastSnapshot = null;
 
     public MonitorController(Listener listener) {
@@ -53,16 +55,19 @@ public final class MonitorController {
         return intervalIdx;
     }
 
-    public void probeRoot() {
+    public void probePrivilege() {
         appendLog(I18n.t("遥测桥接就绪 (127.0.0.1:18081)", "Telemetry bridge ready (127.0.0.1:18081)"));
         actionExecutor.execute(() -> {
-            boolean granted = repository.probeRootAccess();
+            PrivilegeMode mode = repository.probePrivilegeMode();
+            boolean shizukuAlive = ShizukuBridge.isBinderAlive();
             mainHandler.post(() -> {
-                rootGranted = granted;
-                listener.onRootState(granted);
-                appendLog(granted
-                        ? I18n.t("APatch Root 已授权，控制面板解锁", "APatch Root granted; full control unlocked")
-                        : I18n.t("当前为只读遥测模式", "Running in read-only telemetry mode"));
+                privilegeMode = mode;
+                listener.onPrivilegeState(mode, shizukuAlive);
+                appendLog(mode == PrivilegeMode.ROOT
+                        ? I18n.t("Root 已授权，完整控制台解锁", "Root granted; full control unlocked")
+                        : (mode == PrivilegeMode.SHIZUKU
+                                ? I18n.t("Shizuku (ADB) 已授权，免 Root 控制已解锁", "Shizuku ADB granted; non-root controls unlocked")
+                                : I18n.t("当前为只读遥测模式", "Running in read-only telemetry mode")));
             });
         });
     }
@@ -109,8 +114,8 @@ public final class MonitorController {
         return repository;
     }
 
-    public boolean isRootGranted() {
-        return rootGranted;
+    public PrivilegeMode getPrivilegeMode() {
+        return privilegeMode;
     }
 
     public TelemetrySnapshot getLastSnapshot() {

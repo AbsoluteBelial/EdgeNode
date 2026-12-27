@@ -9,6 +9,7 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.model.TelemetrySnapshot;
 import com.op12.workstation.util.I18n;
 import java.util.List;
@@ -27,10 +28,11 @@ public final class ControlView extends ScrollView {
     private final TextView btnDoctor, btnTop, btnExportDiag, btnDeployCenter;
     private final LinearLayout diagOutputCard;
     private final TextView txtDiagTitle, btnCopyDiag, btnHideDiag, txtDiagBody;
-    private final TextView[] rootActionBtns;
+    private final TextView[] shellActionBtns;
     private final GradientDrawable activeSegBg;
 
-    private boolean rootGranted = false;
+    private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
+    private boolean shizukuAlive = false;
     private boolean fileshareActive = false;
     private String lastMode = "";
 
@@ -153,7 +155,7 @@ public final class ControlView extends ScrollView {
         diagOutputCard.addView(txtDiagBody, dbLp);
         root.addView(diagOutputCard);
 
-        rootActionBtns = new TextView[]{btnUsb, btnFileshare, btnSshd, btnSync, btnAuto, btnDoctor, btnTop};
+        shellActionBtns = new TextView[]{btnUsb, btnFileshare, btnSshd, btnSync, btnDoctor, btnTop};
 
         // 4. Interface Language Preference
         secPref = DesignSystem.sectionLabel(ctx, "");
@@ -181,7 +183,9 @@ public final class ControlView extends ScrollView {
         privRow.addView(txtPrivilege, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         btnOpenApatch = DesignSystem.chip(ctx, "", DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
-        btnOpenApatch.setOnClickListener(v -> onAction.accept("ui:open-apatch", "Open APatch"));
+        btnOpenApatch.setOnClickListener(v -> onAction.accept(
+                shizukuAlive ? "ui:auth-shizuku" : "ui:open-apatch",
+                shizukuAlive ? "Authorize Shizuku" : "Open APatch"));
         privRow.addView(btnOpenApatch);
         logCard.addView(privRow);
 
@@ -198,7 +202,7 @@ public final class ControlView extends ScrollView {
 
         addView(root);
         applyLanguage();
-        applyRootEnabled(false);
+        applyPrivilegeEnabled();
     }
 
     public void applyLanguage() {
@@ -241,9 +245,10 @@ public final class ControlView extends ScrollView {
         txtDiagBody.setText(output == null || output.isEmpty() ? I18n.t("(无输出)", "(No output)") : output);
     }
 
-    public void setRootGranted(boolean granted) {
-        this.rootGranted = granted;
-        applyRootEnabled(granted);
+    public void setPrivilegeMode(PrivilegeMode mode, boolean shizukuAlive) {
+        this.privilegeMode = mode == null ? PrivilegeMode.NONE : mode;
+        this.shizukuAlive = shizukuAlive;
+        applyPrivilegeEnabled();
         updatePrivilegeLabel();
     }
 
@@ -265,7 +270,7 @@ public final class ControlView extends ScrollView {
         String leaseStr = s.activeLeases.isEmpty() ? I18n.t("无租约", "No lease") : String.join(",", s.activeLeases);
         txtScheduleMeta.setText(String.format(Locale.US, "%s · %s · uclamp %s", lockStr, leaseStr, s.uclampMin));
         btnUnlock.setVisibility(s.perfLock.isEmpty() ? GONE : VISIBLE);
-        btnUnlock.setEnabled(rootGranted);
+        btnUnlock.setEnabled(privilegeMode.hasRoot());
     }
 
     public void renderLogs(List<String> recentLogs) {
@@ -285,27 +290,41 @@ public final class ControlView extends ScrollView {
     }
 
     private void updatePrivilegeLabel() {
-        if (rootGranted) {
-            txtPrivilege.setText(I18n.t("APatch Root 已授权 · 全功能就绪", "APatch Root Granted · Full Control"));
+        if (privilegeMode == PrivilegeMode.ROOT) {
+            txtPrivilege.setText(I18n.t("Root 已授权 · 全功能就绪", "Root Granted · Full Control"));
             txtPrivilege.setTextColor(DesignSystem.OK);
             btnOpenApatch.setVisibility(GONE);
+        } else if (privilegeMode == PrivilegeMode.SHIZUKU) {
+            txtPrivilege.setText(I18n.t("Shizuku (ADB) 已授权 · 非 Root 能力就绪", "Shizuku ADB Granted · Non-Root Ready"));
+            txtPrivilege.setTextColor(DesignSystem.ACCENT);
+            btnOpenApatch.setVisibility(GONE);
+        } else if (shizukuAlive) {
+            txtPrivilege.setText(I18n.t("检测到 Shizuku · 点击一键免 Root 授权", "Shizuku Ready · Tap to Authorize"));
+            txtPrivilege.setTextColor(DesignSystem.WARN);
+            btnOpenApatch.setText(I18n.t("授权 Shizuku", "Auth Shizuku"));
+            btnOpenApatch.setVisibility(VISIBLE);
         } else {
             txtPrivilege.setText(I18n.t("只读模式 (127.0.0.1:18081)", "Read-Only Mode (127.0.0.1:18081)"));
             txtPrivilege.setTextColor(DesignSystem.TEXT_SECONDARY);
+            btnOpenApatch.setText(I18n.t("打开 APatch", "Open APatch"));
             btnOpenApatch.setVisibility(VISIBLE);
         }
     }
 
-    private void applyRootEnabled(boolean enabled) {
+    private void applyPrivilegeEnabled() {
+        boolean hasRoot = privilegeMode.hasRoot();
+        boolean hasShell = privilegeMode.hasShell();
         for (TextView b : modeButtons) {
-            b.setEnabled(enabled);
-            b.setAlpha(enabled ? 1f : 0.55f);
+            b.setEnabled(hasRoot);
+            b.setAlpha(hasRoot ? 1f : 0.45f);
         }
-        for (TextView b : rootActionBtns) {
-            b.setEnabled(enabled);
-            b.setAlpha(enabled ? 1f : 0.45f);
+        btnAuto.setEnabled(hasRoot);
+        btnAuto.setAlpha(hasRoot ? 1f : 0.45f);
+        for (TextView b : shellActionBtns) {
+            b.setEnabled(hasShell);
+            b.setAlpha(hasShell ? 1f : 0.45f);
         }
-        btnUnlock.setEnabled(enabled);
+        btnUnlock.setEnabled(hasRoot);
     }
 
     private static LinearLayout createSegmentTrack(Context ctx) {

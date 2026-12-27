@@ -102,8 +102,11 @@ $genFiles = Get-ChildItem $GEN_DIR -Recurse -Filter '*.java' | ForEach-Object { 
 & $JAVAC -encoding UTF-8 -source 17 -target 17 -Xlint:all -Werror -classpath $ANDROID_JAR -d $OBJ_DIR @($srcFiles + $genFiles)
 if ($LASTEXITCODE -ne 0) { throw "Android javac failed ($LASTEXITCODE)" }
 
-$classFiles = Get-ChildItem $OBJ_DIR -Recurse -Filter '*.class' | ForEach-Object { $_.FullName }
-& $D8 --min-api 31 --lib $ANDROID_JAR --output $DEX_DIR @classFiles
+$JAR_TOOL = Join-Path $JDK 'jar.exe'
+$CLASSES_JAR = Join-Path $BUILD 'classes.jar'
+& $JAR_TOOL cf $CLASSES_JAR -C $OBJ_DIR .
+if ($LASTEXITCODE -ne 0) { throw "jar packaging failed ($LASTEXITCODE)" }
+& $D8 --min-api 31 --lib $ANDROID_JAR --output $DEX_DIR $CLASSES_JAR
 if ($LASTEXITCODE -ne 0) { throw "d8 failed ($LASTEXITCODE)" }
 
 Write-Host '[4/5] Packaging, aligning, and signing APK...'

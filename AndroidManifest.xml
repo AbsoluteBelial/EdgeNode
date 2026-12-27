@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.op12.workstation"
-    android:versionCode="5"
-    android:versionName="4.0.0">
+    android:versionCode="6"
+    android:versionName="4.1.0">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <queries>
         <package android:name="com.termux" />
         <package android:name="md.obsidian" />
         <package android:name="me.bmax.apatch" />
         <package android:name="com.tailscale.ipn" />
+        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" />
@@ -50,5 +52,11 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <provider
+            android:name=".shizuku.EdgeShizukuProvider"
+            android:authorities="com.op12.workstation.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>
