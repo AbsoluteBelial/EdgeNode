@@ -139,7 +139,8 @@ public final class OverviewView extends ScrollView {
         heroChevron.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+        chLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
+        chLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
         heroTop.addView(heroChevron, chLp);
         heroCard.addView(heroTop);
 

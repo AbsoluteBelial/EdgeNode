@@ -214,6 +214,12 @@ public final class ServiceDetailView extends LinearLayout {
         btnBack = DesignSystem.chip(ctx, "",
                 DesignSystem.ACCENT, DesignSystem.SURFACE, DesignSystem.HAIRLINE);
         btnBack.setMinHeight(DesignSystem.dp(ctx, DesignSystem.TOUCH_MIN_DP));
+        btnBack.setMinWidth(DesignSystem.dp(ctx, 76));
+        btnBack.setPadding(
+                DesignSystem.dp(ctx, DesignSystem.SPACE_4),
+                DesignSystem.dp(ctx, DesignSystem.SPACE_2),
+                DesignSystem.dp(ctx, DesignSystem.SPACE_4),
+                DesignSystem.dp(ctx, DesignSystem.SPACE_2));
         btnBack.setOnClickListener(v -> callbacks.onBack());
         LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.rightMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);

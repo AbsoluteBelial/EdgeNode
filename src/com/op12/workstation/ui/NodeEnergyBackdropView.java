@@ -248,34 +248,35 @@ public final class NodeEnergyBackdropView extends View {
     }
 
     private void rebuildGeometry(int w, int h) {
-        float leftBound = compactCornerMode ? w * 0.74f : w * 0.58f;
-        float bottomCap = compactCornerMode ? h * 0.42f : h * 0.72f;
-        float focalX = w * 0.89f;
-        float focalY = compactCornerMode ? h * 0.22f : h * 0.28f;
+        // Keep trajectories & focal cluster in the calm mid-right pocket so the top-right chevron stays clear.
+        float leftBound = compactCornerMode ? w * 0.72f : w * 0.58f;
+        float bottomCap = compactCornerMode ? h * 0.60f : h * 0.66f;
+        float focalX = w * 0.85f;
+        float focalY = compactCornerMode ? h * 0.48f : h * 0.48f;
 
-        // Arc 0: sweeping upper trajectory
+        // Arc 0: sweeping mid-upper trajectory staying below the header chevron line
         ax0[0] = leftBound;
-        ay0[0] = h * 0.14f;
-        ax1[0] = w * 0.78f;
-        ay1[0] = h * 0.08f;
+        ay0[0] = h * 0.36f;
+        ax1[0] = w * 0.74f;
+        ay1[0] = h * 0.34f;
         ax2[0] = focalX;
         ay2[0] = focalY;
 
         // Arc 1: balanced mid-arc converging from lower-center-right
-        ax0[1] = leftBound + (w - leftBound) * 0.12f;
-        ay0[1] = bottomCap * 0.82f;
-        ax1[1] = w * 0.79f;
-        ay1[1] = compactCornerMode ? h * 0.34f : h * 0.50f;
+        ax0[1] = leftBound + (w - leftBound) * 0.10f;
+        ay0[1] = bottomCap * 0.88f;
+        ax1[1] = w * 0.77f;
+        ay1[1] = compactCornerMode ? h * 0.52f : h * 0.56f;
         ax2[1] = focalX + w * 0.03f;
-        ay2[1] = focalY + h * 0.06f;
+        ay2[1] = focalY + h * 0.05f;
 
-        // Arc 2: outer lower-right arc rising toward constellation focal zone
-        ax0[2] = w * 0.70f;
+        // Arc 2: outer lower-right arc rising gently toward constellation focal zone
+        ax0[2] = w * 0.68f;
         ay0[2] = bottomCap;
-        ax1[2] = w * 0.88f;
-        ay1[2] = compactCornerMode ? h * 0.38f : h * 0.58f;
-        ax2[2] = w * 0.94f;
-        ay2[2] = focalY - h * 0.04f;
+        ax1[2] = w * 0.83f;
+        ay1[2] = compactCornerMode ? h * 0.58f : h * 0.62f;
+        ax2[2] = w * 0.90f;
+        ay2[2] = focalY - h * 0.02f;
 
         for (int i = 0; i < ARC_COUNT; i++) {
             arcPaths[i].reset();
@@ -292,21 +293,21 @@ public final class NodeEnergyBackdropView extends View {
                 new float[]{0f, 0.54f, 1f},
                 Shader.TileMode.CLAMP));
 
-        float r1 = Math.max(w, h) * 0.32f;
+        float r1 = Math.max(w, h) * 0.30f;
         glowPrimaryPaint.setShader(new RadialGradient(
-                w * 0.88f, h * 0.24f, r1,
+                w * 0.84f, h * 0.46f, r1,
                 withAlpha(paletteColors[0], 10), withAlpha(paletteColors[0], 0),
                 Shader.TileMode.CLAMP));
 
-        float r2 = Math.max(w, h) * 0.26f;
+        float r2 = Math.max(w, h) * 0.25f;
         glowSecondaryPaint.setShader(new RadialGradient(
-                w * 0.78f, h * 0.40f, r2,
+                w * 0.74f, h * 0.54f, r2,
                 withAlpha(paletteColors[1], 8), withAlpha(paletteColors[1], 0),
                 Shader.TileMode.CLAMP));
 
-        float r3 = Math.max(w, h) * 0.24f;
+        float r3 = Math.max(w, h) * 0.22f;
         glowTertiaryPaint.setShader(new RadialGradient(
-                w * 0.92f, h * 0.50f, r3,
+                w * 0.89f, h * 0.58f, r3,
                 withAlpha(paletteColors[2], 7), withAlpha(paletteColors[2], 0),
                 Shader.TileMode.CLAMP));
     }
