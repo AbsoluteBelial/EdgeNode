@@ -1,13 +1,13 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # EdgeNode Hardware MediaCodec Batch Transcoder (Termux Companion)
 set -euo pipefail
-CODEC="hevc"; BITRATE="8M"; SCALE="1080p"; BATCH=0
+CODEC="hevc"; BITRATE="8M"; SCALE="1080p"
 while [ $# -gt 0 ]; do
   case "$1" in
     --codec|-c) CODEC="$2"; shift 2 ;;
     --bitrate|-b) BITRATE="$2"; shift 2 ;;
     --scale|-s) SCALE="$2"; shift 2 ;;
-    --batch) BATCH=1; shift ;;
+    --batch) shift ;;
     *) shift ;;
   esac
 done

@@ -66,27 +66,4 @@ public final class ServiceItem {
     public boolean hasQuickAction() {
         return !actionKey.isEmpty() && !actionLabel.isEmpty();
     }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof ServiceItem other)) return false;
-        return Objects.equals(id, other.id)
-                && group == other.group
-                && state == other.state
-                && Objects.equals(name, other.name)
-                && Objects.equals(statusLabel, other.statusLabel)
-                && Objects.equals(summary, other.summary)
-                && Objects.equals(actionKey, other.actionKey);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(id, group, state, name, statusLabel, summary, actionKey);
-    }
-
-    @Override
-    public String toString() {
-        return name + " [" + statusLabel + "]";
-    }
 }

@@ -9,6 +9,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Minimal zero-dependency Shizuku v13 Binder IPC client (IShizukuService + IRemoteProcess). */
 public final class ShizukuBridge {
@@ -77,12 +79,16 @@ public final class ShizukuBridge {
 
     static void onBinderReceived(IBinder binder, String packageName) {
         serviceBinder = binder;
+        serverUid = -1;
+        permissionGranted = false;
         try {
             binder.linkToDeath(() -> {
-                serviceBinder = null;
-                serverUid = -1;
-                permissionGranted = false;
-                notifyListener();
+                if (serviceBinder == binder) {
+                    serviceBinder = null;
+                    serverUid = -1;
+                    permissionGranted = false;
+                    notifyListener();
+                }
             }, 0);
             attachApplication(binder, packageName);
             if (!permissionGranted) {
@@ -103,11 +109,13 @@ public final class ShizukuBridge {
 
     public static boolean isPermissionGranted() {
         IBinder b = serviceBinder;
-        if (b == null || !b.pingBinder()) return false;
-        if (!permissionGranted) {
-            permissionGranted = checkPermissionDirect(b);
+        if (b == null || !b.pingBinder()) {
+            permissionGranted = false;
+            return false;
         }
-        return permissionGranted;
+        boolean granted = checkPermissionDirect(b);
+        permissionGranted = granted;
+        return granted;
     }
 
     public static int getServerUid() {
@@ -117,19 +125,11 @@ public final class ShizukuBridge {
     public static boolean requestPermission(int requestCode) {
         IBinder b = serviceBinder;
         if (b == null || !b.pingBinder()) return false;
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(SVC_DESC);
-            data.writeInt(requestCode);
-            b.transact(TX_REQUEST_PERM, data, reply, 0);
-            reply.readException();
+            transact(b, SVC_DESC, TX_REQUEST_PERM, d -> d.writeInt(requestCode), r -> null);
             return true;
         } catch (Exception ex) {
             return false;
-        } finally {
-            data.recycle();
-            reply.recycle();
         }
     }
 
@@ -149,6 +149,7 @@ public final class ShizukuBridge {
             return new ExecResult(false, "");
         }
         IBinder proc = null;
+        boolean destroyed = false;
         try {
             proc = spawnRemoteProcess(svc, new String[]{"/system/bin/sh", "-c", command});
             if (proc == null) return new ExecResult(false, "Shizuku newProcess failed");
@@ -163,6 +164,7 @@ public final class ShizukuBridge {
             boolean done = waitRemoteTimeout(proc, timeoutSec);
             if (!done) {
                 destroyRemote(proc);
+                destroyed = true;
                 if (tOut != null) tOut.join(400L);
                 if (tErr != null) tErr.join(400L);
                 return new ExecResult(false, "Shizuku command timed out (" + timeoutSec + "s)");
@@ -176,137 +178,91 @@ public final class ShizukuBridge {
                 combined = combined.isEmpty() ? buf[1].trim() : (combined + "\n" + buf[1].trim());
             }
             return new ExecResult(rc == 0, combined);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return new ExecResult(false, "Shizuku IPC interrupted");
         } catch (Exception ex) {
             return new ExecResult(false, ex.getMessage() != null ? ex.getMessage() : "Shizuku IPC error");
         } finally {
-            if (proc != null) destroyRemote(proc);
+            if (proc != null && !destroyed) destroyRemote(proc);
+        }
+    }
+
+    private static <T> T transact(IBinder target, String desc, int code,
+                                  Consumer<Parcel> writeArgs, Function<Parcel, T> readReply) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(desc);
+            if (writeArgs != null) writeArgs.accept(data);
+            target.transact(code, data, reply, 0);
+            reply.readException();
+            return readReply != null ? readReply.apply(reply) : null;
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
     }
 
     private static void attachApplication(IBinder svc, String pkg) throws Exception {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
+        transact(svc, SVC_DESC, TX_ATTACH_APP, data -> {
             Bundle args = new Bundle();
             args.putInt("shizuku:attach-api-version", 13);
             args.putString("shizuku:attach-package-name", pkg);
-            data.writeInterfaceToken(SVC_DESC);
             data.writeStrongBinder(APP_STUB);
             data.writeInt(1);
             args.writeToParcel(data, 0);
-            svc.transact(TX_ATTACH_APP, data, reply, 0);
-            reply.readException();
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
+        }, null);
     }
 
     private static boolean checkPermissionDirect(IBinder svc) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(SVC_DESC);
-            svc.transact(TX_CHECK_PERM, data, reply, 0);
-            reply.readException();
-            return reply.readInt() != 0;
+            return Boolean.TRUE.equals(transact(svc, SVC_DESC, TX_CHECK_PERM, null, r -> r.readInt() != 0));
         } catch (Exception ex) {
             return false;
-        } finally {
-            data.recycle();
-            reply.recycle();
         }
     }
 
     private static int queryUid(IBinder svc) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(SVC_DESC);
-            svc.transact(TX_GET_UID, data, reply, 0);
-            reply.readException();
-            return reply.readInt();
+            return transact(svc, SVC_DESC, TX_GET_UID, null, Parcel::readInt);
         } catch (Exception ex) {
             return -1;
-        } finally {
-            data.recycle();
-            reply.recycle();
         }
     }
 
     private static IBinder spawnRemoteProcess(IBinder svc, String[] cmd) throws Exception {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(SVC_DESC);
+        return transact(svc, SVC_DESC, TX_NEW_PROCESS, data -> {
             data.writeStringArray(cmd);
             data.writeStringArray(null);
             data.writeString(null);
-            svc.transact(TX_NEW_PROCESS, data, reply, 0);
-            reply.readException();
-            return reply.readStrongBinder();
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
+        }, Parcel::readStrongBinder);
     }
 
     private static ParcelFileDescriptor fetchStream(IBinder proc, int tx) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(PROC_DESC);
-            proc.transact(tx, data, reply, 0);
-            reply.readException();
-            return reply.readInt() != 0 ? ParcelFileDescriptor.CREATOR.createFromParcel(reply) : null;
+            return transact(proc, PROC_DESC, tx, null,
+                    r -> r.readInt() != 0 ? ParcelFileDescriptor.CREATOR.createFromParcel(r) : null);
         } catch (Exception ex) {
             return null;
-        } finally {
-            data.recycle();
-            reply.recycle();
         }
     }
 
     private static boolean waitRemoteTimeout(IBinder proc, long sec) throws Exception {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(PROC_DESC);
+        return Boolean.TRUE.equals(transact(proc, PROC_DESC, PROC_TX_WAIT_TIMEOUT, data -> {
             data.writeLong(sec);
             data.writeString("SECONDS");
-            proc.transact(PROC_TX_WAIT_TIMEOUT, data, reply, 0);
-            reply.readException();
-            return reply.readInt() != 0;
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
+        }, r -> r.readInt() != 0));
     }
 
     private static int readExitValue(IBinder proc) throws Exception {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(PROC_DESC);
-            proc.transact(PROC_TX_EXIT_VALUE, data, reply, 0);
-            reply.readException();
-            return reply.readInt();
-        } finally {
-            data.recycle();
-            reply.recycle();
-        }
+        return transact(proc, PROC_DESC, PROC_TX_EXIT_VALUE, null, Parcel::readInt);
     }
 
     private static void destroyRemote(IBinder proc) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
         try {
-            data.writeInterfaceToken(PROC_DESC);
-            proc.transact(PROC_TX_DESTROY, data, reply, 0);
+            transact(proc, PROC_DESC, PROC_TX_DESTROY, null, null);
         } catch (Exception ignored) {
-        } finally {
-            data.recycle();
-            reply.recycle();
         }
     }
 

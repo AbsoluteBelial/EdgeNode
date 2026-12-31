@@ -52,8 +52,8 @@ public final class TelemetryParserTest {
     public static void registerAll() {
         TestRunner.run("TelemetryParser parses complete workstation payload accurately", () -> {
             TelemetrySnapshot s = TelemetryParser.parse(FULL_PAYLOAD, "loopback", 1000L);
-            TestRunner.assertEquals("TEST0001", s.serial, "serial");
-            TestRunner.assertEquals("PJD110", s.model, "model");
+            TestRunner.assertEquals("", s.serial, "serialRedacted");
+            TestRunner.assertEquals("EdgeNode", s.model, "modelAlwaysNeutral");
             TestRunner.assertEquals("16", s.androidVersion, "android");
             TestRunner.assertEquals(7785L, s.uptimeSec, "uptime");
             TestRunner.assertTrue(s.usbClean, "usbClean");
@@ -73,7 +73,7 @@ public final class TelemetryParserTest {
             TestRunner.assertEquals(510, s.gpuCurMhz, "gpuCurMhz");
             TestRunner.assertClose(38.5, s.battTempC, 0.01, "battTempC");
             TestRunner.assertClose(43.65, s.shellTempC, 0.01, "shellTempC");
-            TestRunner.assertTrue(s.isBypassActive(), "bypassActive");
+            TestRunner.assertTrue(s.isNotCharging(), "notCharging");
             TestRunner.assertEquals("13.3", s.debianVersion, "debianVersion");
             TestRunner.assertTrue(s.debianMounted && s.debianShmMounted, "debianMounted");
             TestRunner.assertTrue(s.isDesktopActive(), "desktopActive");
@@ -84,6 +84,25 @@ public final class TelemetryParserTest {
             TestRunner.assertEquals(359, s.obsidianFiles, "obsidianFiles");
             TestRunner.assertEquals(2, s.mediaInCount, "mediaInCount");
             TestRunner.assertEquals(1, s.mediaOutCount, "mediaOutCount");
+        });
+
+        TestRunner.run("OP12 v2 reads four policies, actual zram allocation, and verified services", () -> {
+            String v2 = FULL_PAYLOAD + "\nSCHEMA=2\nP0_CUR=556800\nP2_CUR=614400\nP5_CUR=499200\nP7_CUR=672000"
+                    + "\nGPU_BUSY=5 %\nSHELL_SENSOR=shell_back\nZRAM_RAW=6442450944\nZRAM_RAM=1610612736"
+                    + "\nAGE_services=4\nAGE_storage=60\nAGE_usb=20\nUSB_ONLINE=1\nCHARGE_ENABLE=0"
+                    + "\nVAULT_READY=0\nSSH_READY=1\nSYNC_READY=0\nSOC_TEMP=35100";
+            TelemetrySnapshot s = TelemetryParser.parse(v2, "loopback", 123);
+            TestRunner.assertTrue(s.metrics.chargingPaused && s.sshdRunning && !s.syncthingRunning, "health");
+            TestRunner.assertFalse(s.metrics.vaultReady, "missing vault");
+            TestRunner.assertClose(0.672, s.metrics.p7Ghz, .001, "P7 current");
+            TestRunner.assertClose(0.6144, s.metrics.p2Ghz, .001, "P2 current");
+            TestRunner.assertClose(0.4992, s.metrics.p5Ghz, .001, "P5 current");
+            TestRunner.assertClose(0.5568, s.metrics.p0Ghz, .001, "P0 current");
+            TestRunner.assertClose(1.5, s.metrics.zramGiB, .001, "zram actual");
+            TestRunner.assertClose(4, s.metrics.zramRatio, .001, "ratio");
+            TestRunner.assertEquals(5, s.metrics.gpuBusy, "gpu");
+            TestRunner.assertFalse(TelemetryParser.parse(v2 + "\nAGE_services=16", "x", 1).metrics.servicesFresh, "stale");
+            TestRunner.assertFalse(TelemetryParser.parse(FULL_PAYLOAD, "x", 1).metrics.chargingPaused, "no inferred bypass");
         });
 
         TestRunner.run("TelemetryParser detects USB tether drift when USB_FUNC or NCM0 is non-empty", () -> {
@@ -101,6 +120,103 @@ public final class TelemetryParserTest {
             TestRunner.assertEquals("daily", s.perfMode, "defaultPerfMode");
             TestRunner.assertEquals(0, s.obsidianFiles, "clampedObsidian");
             TestRunner.assertEquals(0, s.activeLeases.size(), "emptyLeases");
+        });
+
+        TestRunner.run("TelemetryParser requires positive integer PIDs and fresh services for daemon running flags", () -> {
+            String nonPositive = String.join("\n",
+                    "D_SSHD=0",
+                    "D_SYNCTHING=-12",
+                    "D_FILESHARE=-",
+                    "D_AUTO=none",
+                    "D_GUARD=stopped"
+            );
+            TelemetrySnapshot invalid = TelemetryParser.parse(nonPositive, "loopback", 4000L);
+            TestRunner.assertFalse(invalid.sshdRunning, "zeroPidSshd");
+            TestRunner.assertFalse(invalid.syncthingRunning, "negativePidSyncthing");
+            TestRunner.assertFalse(invalid.fileshareRunning, "dashPidFileshare");
+            TestRunner.assertFalse(invalid.autoRunning, "nonePidAuto");
+            TestRunner.assertFalse(invalid.guardRunning, "stoppedPidGuard");
+
+            String freshPositive = FULL_PAYLOAD.replace("D_FILESHARE=", "D_FILESHARE=9001")
+                    + "\nSCHEMA=2\nAGE_services=4\nSSH_READY=1\nSYNC_READY=1";
+            TelemetrySnapshot valid = TelemetryParser.parse(freshPositive, "loopback", 4100L);
+            TestRunner.assertTrue(valid.metrics.servicesFresh, "freshServices");
+            TestRunner.assertTrue(valid.fileshareRunning, "positivePidFileshare");
+
+            String staleFileshare = FULL_PAYLOAD.replace("D_FILESHARE=", "D_FILESHARE=9001")
+                    + "\nSCHEMA=2\nAGE_services=16";
+            TelemetrySnapshot stale = TelemetryParser.parse(staleFileshare, "loopback", 4200L);
+            TestRunner.assertFalse(stale.metrics.servicesFresh, "staleServices");
+            TestRunner.assertFalse(stale.fileshareRunning, "staleFileshareStopped");
+        });
+
+        TestRunner.run("TelemetryParser normalizes placeholder TS_IP values to empty string", () -> {
+            TelemetrySnapshot emDash = TelemetryParser.parse("TS_IP= — \n", "loopback", 5000L);
+            TestRunner.assertEquals("", emDash.tailscaleIp, "emDashTailscaleIp");
+            TelemetrySnapshot hyphen = TelemetryParser.parse("TS_IP=-\n", "loopback", 5100L);
+            TestRunner.assertEquals("", hyphen.tailscaleIp, "hyphenTailscaleIp");
+        });
+
+        TestRunner.run("TelemetryParser uses neutral defaults, ignores SERIAL, and supports NCM0_UP", () -> {
+            TelemetrySnapshot empty = TelemetryParser.parse("UPTIME=60\nSERIAL=FAKE-SERIAL-9999\n", "loopback", 6000L);
+            TestRunner.assertEquals("", empty.serial, "ignoredSerial");
+            TestRunner.assertEquals("EdgeNode", empty.model, "neutralModelDefault");
+            TestRunner.assertEquals("", empty.androidVersion, "neutralAndroidDefault");
+            TestRunner.assertFalse("OnePlus 12".equals(empty.model), "noHardcodedPhoneModel");
+
+            TelemetrySnapshot ncmUp = TelemetryParser.parse("USB_FUNC=none\nNCM0_UP=1\n", "loopback", 6100L);
+            TestRunner.assertFalse(ncmUp.usbClean, "ncm0UpMeansNotClean");
+
+            TelemetrySnapshot ncmDown = TelemetryParser.parse("USB_FUNC=none\nNCM0_UP=0\n", "loopback", 6200L);
+            TestRunner.assertTrue(ncmDown.usbClean, "ncm0DownMeansClean");
+
+            TelemetrySnapshot legacyNcm = TelemetryParser.parse("USB_FUNC=\nNCM0=10.0.0.2\n", "loopback", 6300L);
+            TestRunner.assertFalse(legacyNcm.usbClean, "legacyNcm0MeansNotClean");
+
+            TelemetrySnapshot tsUpOnly = TelemetryParser.parse("UPTIME=60\nTS_UP=1\n", "loopback", 6400L);
+            TestRunner.assertEquals("", tsUpOnly.tailscaleIp, "tsUpWithoutRawIp");
+            TestRunner.assertTrue(tsUpOnly.tailscaleConnected, "tsConnectedFlag");
+
+            // Even direct constructor callers cannot retain raw model or serial
+            TelemetrySnapshot direct = new TelemetrySnapshot(
+                    1000L, "loopback", "RAW-SERIAL-CANARY", "SYNTH-MODEL-X", "16", 60L,
+                    "", true, "", false, false, false, false, false, "",
+                    "daily", "", java.util.Collections.emptyList(), false,
+                    0, 0, 0, 0, 0, 0, 0, "0", false, "0",
+                    30, 31, 80, "Charging", "13.3", false, false, false, false,
+                    8192, 2048, 0, 0, "-", "-", "-", 0, 0, 0, 0,
+                    new com.op12.workstation.model.DeviceMetrics(java.util.Collections.emptyMap()));
+            TestRunner.assertEquals("", direct.serial, "ctorStripsSerial");
+            TestRunner.assertEquals("EdgeNode", direct.model, "ctorNeutralModel");
+        });
+
+        TestRunner.run("TelemetryParser.sanitizeTelemetryPayload strips untrusted loopback identity and injects authorized identity only", () -> {
+            String loopbackRaw = String.join("\n",
+                    "STACK=EDGENODE",
+                    "MODEL=SYNTH-DEVICE-9",
+                    "SERIAL=SER-9999",
+                    "TS_IP=100.64.55.77",
+                    "ST_ID=AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH",
+                    "NCM0=192.168.42.10/24",
+                    "UPTIME=120",
+                    "PERF_MODE=daily",
+                    "BATT_CAP=80"
+            );
+            String unauth = TelemetryParser.sanitizeTelemetryPayload(
+                    loopbackRaw, false, "2222222-3333333-4444444-5555555-6666666-7777777-AAAAAAA-BBBBBBB", "100.64.88.99");
+            TestRunner.assertFalse(unauth.contains("SYNTH-DEVICE-9"), "stripModel");
+            TestRunner.assertFalse(unauth.contains("SER-9999"), "stripSerial");
+            TestRunner.assertFalse(unauth.contains("100.64.55.77"), "stripUntrustedLoopbackTsIp");
+            TestRunner.assertFalse(unauth.contains("100.64.88.99"), "noInjectWhenUnauth");
+            TestRunner.assertFalse(unauth.contains("AAAAAAA-BBBBBBB"), "stripUntrustedStId");
+            TestRunner.assertTrue(unauth.contains("TS_UP=1"), "preserveTsConnectedBool");
+            TestRunner.assertTrue(unauth.contains("NCM0_UP=1"), "preserveNcmBool");
+
+            String auth = TelemetryParser.sanitizeTelemetryPayload(
+                    loopbackRaw, true, "2222222-3333333-4444444-5555555-6666666-7777777-AAAAAAA-BBBBBBB", "100.64.88.99");
+            TestRunner.assertFalse(auth.contains("100.64.55.77"), "neverUseLoopbackTsIp");
+            TestRunner.assertTrue(auth.contains("TS_IP=100.64.88.99"), "injectVerifiedPrivateTsIp");
+            TestRunner.assertTrue(auth.contains("ST_ID=2222222-3333333-4444444-5555555-6666666-7777777-AAAAAAA-BBBBBBB"), "injectVerifiedPrivateStId");
         });
     }
 }

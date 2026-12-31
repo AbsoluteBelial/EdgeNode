@@ -1,5 +1,5 @@
 {
-  "version": "4.0.0",
+  "version": "4.3.0",
   "busybox_sha256": "4D60AB3F5A59EBB2CA863F2F514E6924401B581E9B64F602665C008177626651",
   "debian_index_cn": [
     "https://mirrors.tuna.tsinghua.edu.cn/lxc-images/images/debian/trixie/arm64/default/",

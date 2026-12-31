@@ -1,9 +1,43 @@
 #!/system/bin/sh
-# EdgeNode Non-Root Telemetry Probe (Shizuku/ADB uid=2000 safe)
-BASE=/data/local/tmp/edgenode
-BB="$BASE/bin/busybox"
+# EdgeNode Non-Root Telemetry Probe (Shizuku/ADB uid=2000 safe, privacy-safe, strict PID/socket)
+_is_prod=0
+case "$0" in
+  /data/local/tmp/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+  WS="${EDGENODE_WS:-$BASE/ws}"
+else
+  BASE=/data/local/tmp/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+  WS=/sdcard/Workstation
+fi
+. "$BASE/bin/edgenode_lib.sh"
 
-BATT_DUMP=$(dumpsys battery 2>/dev/null)
+probe_shell_svc() {
+  _pf="$1"; _mf="$2"; _match="$3"; _port="$4"; _bind="$5"; _child="${6:-0}"; _cmatch="${7:-}"
+  en_verify_managed "$_pf" "$_mf" "$_match" || { echo ""; return 0; }
+  _p=$(cat "$_pf")
+  if [ -n "$_port" ]; then
+    en_pid_owns_socket "$_p" "$_port" "$_bind" "$_child" "$_cmatch"
+    _src=$?
+    if [ "$_src" -eq 0 ]; then
+      echo "$_p"
+      return 0
+    elif [ "$_src" -eq 2 ] && en_port_any_listener "$_port" "$_bind"; then
+      echo "$_p"
+      return 0
+    fi
+    echo ""
+    return 0
+  fi
+  echo "$_p"
+}
+
+BATT_DUMP=$(dumpsys battery 2>/dev/null || true)
 BATT_CAP=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/level:/{print $2; exit}')
 BATT_TEMP=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/temperature:/{print $2; exit}')
 BATT_STAT_CODE=$(printf '%s\n' "$BATT_DUMP" | "$BB" awk '/status:/{print $2; exit}')
@@ -16,35 +50,38 @@ case "$BATT_STAT_CODE" in
 esac
 
 SKIN_C=$(dumpsys thermalservice 2>/dev/null | "$BB" awk '/Current temperatures from HAL:/{f=1; next} f && /Temperature\{.*mType=3/{match($0,/mValue=[0-9.]+/); if(RSTART){v=substr($0,RSTART+7,RLENGTH-7); printf "%d", v*1000; exit}}')
-if [ -z "$SKIN_C" ] || [ "$SKIN_C" -le 0 ]; then
-  SKIN_C=$(( ${BATT_TEMP:-300} * 100 ))
+case "$SKIN_C" in ''|*[!0-9]*) SKIN_C=0 ;; esac
+if [ "$SKIN_C" -le 0 ] && [ -n "$BATT_TEMP" ]; then
+  case "$BATT_TEMP" in
+    ''|*[!0-9]*) SKIN_C=0 ;;
+    *) [ "$BATT_TEMP" -gt 0 ] && SKIN_C=$((BATT_TEMP * 100)) || SKIN_C=0 ;;
+  esac
 fi
 
-LOW_PWR=$(settings get global low_power 2>/dev/null)
+LOW_PWR=$(settings get global low_power 2>/dev/null || true)
 MODE="daily"
 [ "$LOW_PWR" = "1" ] && MODE="powersave"
 
-echo "SERIAL=$(getprop ro.serialno)"
-echo "MODEL=$(getprop ro.product.model)"
-echo "ANDROID=$(getprop ro.build.version.release)"
-echo "UPTIME=$(cut -d' ' -f1 /proc/uptime)"
+echo "STACK=SHIZUKU_SHELL"
+echo "ANDROID=$(getprop ro.build.version.release 2>/dev/null)"
+echo "UPTIME=$(cut -d' ' -f1 "$PROC_DIR/uptime" 2>/dev/null || echo 0)"
 echo "USB_FUNC=$(/system/bin/svc usb getFunctions 2>/dev/null)"
-echo "NCM0=$(ip -4 addr show ncm0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
-echo "TS_IP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
-echo "D_SSHD=$(pgrep -x sshd | head -n1)"
-echo "D_SYNCTHING=$(pgrep -x syncthing | head -n1)"
-echo "D_FILESHARE=$(pgrep -f 'httpd -p .*:8088|http.server 8088' | head -n1)"
+ip -4 addr show ncm0 2>/dev/null | grep -q 'inet ' && echo "NCM0_UP=1" || echo "NCM0_UP=0"
+ip -4 addr show tailscale0 2>/dev/null | grep -q 'inet ' && echo "TS_UP=1" || echo "TS_UP=0"
+echo "D_SSHD="
+echo "D_SYNCTHING=$(probe_shell_svc "$BASE/run/syncthing.pid" "$BASE/run/syncthing.meta" "--home=$BASE/syncthing" 8384 127.0.0.1 1 "$BASE/syncthing")"
+echo "D_FILESHARE=$(probe_shell_svc "$BASE/run/fileshare.pid" "$BASE/run/fileshare.meta" "$WS/shared" 8088 any 0)"
 echo "D_AUTO="
-echo "D_GUARD=$(cat "$BASE/run/guard.pid" 2>/dev/null | while read p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"; done)"
-echo "ST_ID=$(cat "$BASE/run/syncthing_id.cache" 2>/dev/null)"
+echo "D_GUARD=$(probe_shell_svc "$BASE/run/guard.pid" "$BASE/run/guard.meta" "edgenode_soft_guard" "" "")"
 echo "PERF_MODE=$MODE"
 echo "PERF_LOCK="
 echo "PERF_LEASES="
 echo "THROTTLED=$([ -f "$BASE/run/throttled" ] && echo 1 || echo 0)"
-echo "P0_MAX=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
-echo "P2_MAX="
-echo "P5_MAX="
-echo "P7_MAX=$(cat /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq 2>/dev/null)"
+for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+  [ -d "$policy" ] || continue
+  id=${policy##*policy}
+  echo "P${id}_MAX=$(cat "$policy/scaling_max_freq" 2>/dev/null)"
+done
 echo "GPU_MIN="
 echo "GPU_MAX="
 echo "GPU_CUR="
@@ -55,13 +92,14 @@ echo "BATT_TEMP=${BATT_TEMP:-0}"
 echo "BATT_CAP=${BATT_CAP:-0}"
 echo "BATT_STAT=$BATT_STAT"
 echo "SHELL_TEMP=$SKIN_C"
-echo "DEB_VER=proot"
+echo "DEB_VER=not installed"
 echo "DEB_MOUNTED=0"
 echo "DEB_SHM=0"
 echo "VDISP_ACTIVE=$(dumpsys display 2>/dev/null | grep -q 'uniqueId="virtual:com.android.shell,2000,scrcpy' && echo 1 || echo 0)"
 echo "FFMPEG_ACTIVE=$(pgrep -x ffmpeg >/dev/null 2>&1 && echo 1 || echo 0)"
-echo "MEM_INFO=$("$BB" awk '/MemTotal:|MemAvailable:|SwapTotal:|SwapFree:/{gsub(/:/,"",$1); printf "%s=%s ",$1,$2}' /proc/meminfo)"
-echo "UFS_INFO=$(df -h /data | "$BB" awk 'NR==2{printf "%s %s %s %s",$2,$3,$4,$5}')"
-echo "OBS_FILES=$(find /sdcard/Workstation/obsidian_mirror -type f 2>/dev/null | wc -l)"
-echo "MEDIA_IN=$(ls -1 /sdcard/Workstation/media/in 2>/dev/null | wc -l)"
-echo "MEDIA_OUT=$(ls -1 /sdcard/Workstation/media/out 2>/dev/null | wc -l)"
+echo "MEM_INFO=$("$BB" awk '/MemTotal:|MemAvailable:|SwapTotal:|SwapFree:/{gsub(/:/,"",$1); printf "%s=%s ",$1,$2}' "$PROC_DIR/meminfo" 2>/dev/null)"
+echo "UFS_INFO=$(df -h /data 2>/dev/null | "$BB" awk 'NR==2{printf "%s %s %s %s",$2,$3,$4,$5}')"
+[ -d "$WS/obsidian_mirror" ] && echo VAULT_READY=1 || echo VAULT_READY=0
+echo "OBS_FILES=$(find "$WS/obsidian_mirror" -type f -iname '*.md' 2>/dev/null | wc -l)"
+echo "MEDIA_IN=$(ls -1 "$WS/media/in" 2>/dev/null | wc -l)"
+echo "MEDIA_OUT=$(ls -1 "$WS/media/out" 2>/dev/null | wc -l)"

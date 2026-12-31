@@ -1,41 +1,61 @@
 #!/system/bin/sh
-# EdgeNode Non-Root Software Thermal Load-Shedding Guard (uid=2000)
-# At >=43.5C skin or >=42.0C battery: SIGSTOP heavy jobs (ffmpeg/syncthing) + notify
-# At <=40.0C skin and <=39.5C battery: SIGCONT resume workloads cleanly
-BASE=/data/local/tmp/edgenode
-BB="$BASE/bin/busybox"
+# EdgeNode Non-Root Software Thermal Load-Shedding Guard (uid=2000, strict managed PID verified)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/local/tmp/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+else
+  BASE=/data/local/tmp/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+fi
+. "$BASE/bin/edgenode_lib.sh"
+
 PIDF="$BASE/run/guard.pid"
+METAF="$BASE/run/guard.meta"
+STPID="$BASE/run/syncthing.pid"
+STMETA="$BASE/run/syncthing.meta"
 LOGF="$BASE/log/guard.log"
 THROTTLEF="$BASE/run/throttled"
 mkdir -p "$BASE/run" "$BASE/log" 2>/dev/null || true
 
+signal_managed_syncthing() {
+  _sig="$1"
+  if en_verify_managed "$STPID" "$STMETA" "--home=$BASE/syncthing"; then
+    en_signal_pid "$_sig" "$(cat "$STPID")" || true
+  fi
+}
+
 read_temps() {
   BATT_T=$(dumpsys battery 2>/dev/null | "$BB" awk '/temperature:/{print $2*100; exit}')
   SKIN_T=$(dumpsys thermalservice 2>/dev/null | "$BB" awk '/Current temperatures from HAL:/{f=1; next} f && /Temperature\{.*mType=3/{match($0,/mValue=[0-9.]+/); if(RSTART){printf "%d", substr($0,RSTART+7,RLENGTH-7)*1000; exit}}')
-  [ -z "$BATT_T" ] && BATT_T=0
-  [ -z "$SKIN_T" ] && SKIN_T="$BATT_T"
+  case "$BATT_T" in ''|*[!0-9]*) BATT_T=0 ;; esac
+  case "$SKIN_T" in ''|*[!0-9]*) SKIN_T=0 ;; esac
+  [ "$SKIN_T" -le 0 ] && SKIN_T="$BATT_T"
 }
 
 loop_daemon() {
-  echo $$ > "$PIDF"
-  echo "$(date '+%m-%d %H:%M:%S') soft_guard started pid=$$ (uid=$(id -u), shed>=43.5C)" >> "$LOGF"
+  en_write_managed "$PIDF" "$METAF" "$$" "edgenode_soft_guard" || exit 1
+  echo "$(date '+%m-%d %H:%M:%S') soft_guard started pid=$$ (uid=$(id -u 2>/dev/null || echo 2000), shed>=43.5C)" >> "$LOGF"
   shed=0
   while true; do
     read_temps
     if [ "$SKIN_T" -ge 43500 ] || [ "$BATT_T" -ge 42000 ]; then
       if [ "$shed" -eq 0 ]; then
-        touch "$THROTTLEF"
-        pkill -STOP -x ffmpeg 2>/dev/null || true
-        pkill -STOP -x syncthing 2>/dev/null || true
+        : > "$THROTTLEF"
+        signal_managed_syncthing STOP
         shed=1
-        msg="Soft-shedding ON (skin=${SKIN_T}mC batt=${BATT_T}mC): paused ffmpeg/syncthing"
+        msg="Soft-shedding ON (skin=${SKIN_T}mC batt=${BATT_T}mC): paused managed syncthing"
         echo "$(date '+%m-%d %H:%M:%S') $msg" >> "$LOGF"
-        cmd notification post -S bigtext -t "EdgeNode Thermal Guard" edgenode_therm "$msg" >/dev/null 2>&1 || true
       fi
     elif [ "$SKIN_T" -le 40000 ] && [ "$BATT_T" -le 39500 ] && [ "$shed" -eq 1 ]; then
       rm -f "$THROTTLEF"
-      pkill -CONT -x ffmpeg 2>/dev/null || true
-      pkill -CONT -x syncthing 2>/dev/null || true
+      signal_managed_syncthing CONT
       shed=0
       echo "$(date '+%m-%d %H:%M:%S') Soft-shedding OFF (skin=${SKIN_T}mC): resumed workloads" >> "$LOGF"
     fi
@@ -43,29 +63,32 @@ loop_daemon() {
   done
 }
 
-case "${1:-status}" in
+case "${1:-}" in
   start)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_soft_guard"; then
       echo "[edgenode_soft_guard] already running (pid=$(cat "$PIDF"))"
       exit 0
     fi
     nohup sh "$0" _daemon </dev/null >/dev/null 2>&1 &
     sleep 1
-    echo "[edgenode_soft_guard] started (pid=$(cat "$PIDF" 2>/dev/null))"
+    en_verify_managed "$PIDF" "$METAF" "edgenode_soft_guard" || { echo "[edgenode_soft_guard] ERROR: failed to start" >&2; exit 1; }
+    echo "[edgenode_soft_guard] started (pid=$(cat "$PIDF"))"
     ;;
   stop)
-    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$PIDF" "$THROTTLEF"
-    pkill -CONT -x ffmpeg 2>/dev/null || true
-    pkill -CONT -x syncthing 2>/dev/null || true
-    echo "[edgenode_soft_guard] stopped"
+    en_stop_managed "$PIDF" "$METAF" "edgenode_soft_guard" "soft_guard" "edgenode_soft_guard" || exit 1
+    rm -f "$THROTTLEF"
+    signal_managed_syncthing CONT
     ;;
   _daemon) loop_daemon ;;
-  status|*)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+  status)
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_soft_guard"; then
       echo "[edgenode_soft_guard] running (pid=$(cat "$PIDF"), shed=$([ -f "$THROTTLEF" ] && echo ON || echo off))"
     else
       echo "[edgenode_soft_guard] stopped"
     fi
+    ;;
+  *)
+    echo "Usage: edgenode_soft_guard {start|stop|status}" >&2
+    exit 64
     ;;
 esac

@@ -16,7 +16,17 @@ apply_cpu() {
     echo "[edgenode_perf] thermal cap active: preserving throttled ceilings"
     return 0
   fi
-  [ -n "$MID_POLICY" ] && set_if_w "$MID_POLICY/scaling_max_freq" "$1"
+  if [ -n "$MID_LIMITS" ]; then
+    for entry in $MID_LIMITS; do
+      path=${entry%%:*}
+      pair=${entry#*:}
+      limit=${pair%%:*}
+      [ "$MODE" = powersave ] && limit=${pair#*:}
+      set_if_w "$path/scaling_max_freq" "$limit"
+    done
+  elif [ -n "$MID_POLICY" ] && [ "$MID_POLICY" != "$PRIME_POLICY" ] && [ "$MID_POLICY" != "$LITTLE_POLICY" ]; then
+    set_if_w "$MID_POLICY/scaling_max_freq" "$1"
+  fi
   [ -n "$PRIME_POLICY" ] && set_if_w "$PRIME_POLICY/scaling_max_freq" "$2"
 }
 

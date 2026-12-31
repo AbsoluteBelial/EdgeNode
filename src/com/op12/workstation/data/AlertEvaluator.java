@@ -2,6 +2,9 @@ package com.op12.workstation.data;
 
 import com.op12.workstation.model.AlertItem;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.model.TranscodeSummary;
+import com.op12.workstation.model.WatchdogStatus;
+import com.op12.workstation.model.WatchdogStatus.ServiceSupervision;
 import com.op12.workstation.util.I18n;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,29 +23,52 @@ public final class AlertEvaluator {
         }
         List<AlertItem> alerts = new ArrayList<>(4);
 
-        if (s.thermalThrottled || s.shellTempC >= HIGH_SHELL_TEMP_C) {
+        if (s.metrics.v2 && s.shellTempC <= 0) {
+            alerts.add(new AlertItem(AlertItem.Severity.WARNING, "SENSOR_MISSING",
+                    I18n.t("壳温传感器不可用", "Shell sensor unavailable"),
+                    I18n.t("请检查系统热传感器", "Check thermal sensors"), "guard"));
+        }
+        if (s.thermalThrottled) {
             alerts.add(new AlertItem(
                     AlertItem.Severity.CRITICAL,
                     "THERMAL_THROTTLE",
                     I18n.t("温控软限频已触发", "Thermal Guard Soft-Throttle Active"),
-                    String.format(Locale.US, I18n.t("壳温 %.1f°C / 电池 %.1f°C（X4 超大核已让路）",
-                            "Shell %.1fC / Batt %.1fC (CPU P7 capped)"), s.shellTempC, s.battTempC),
+                    String.format(Locale.US, I18n.t("壳温 %.1f°C / 电池 %.1f°C（超大核已限频让路）",
+                            "Shell %.1fC / Batt %.1fC (CPU prime core capped)"), s.shellTempC, s.battTempC),
                     "guard"
             ));
         }
 
+        if (!s.thermalThrottled && (s.shellTempC >= HIGH_SHELL_TEMP_C || s.battTempC >= 42.0)) {
+            alerts.add(new AlertItem(AlertItem.Severity.WARNING, "TEMP_HIGH",
+                    I18n.t("温度预警", "Temperature warning"),
+                    I18n.t("温度达到阈值，尚未检测到限频", "Threshold crossed, no confirmed cap"), "guard"));
+        }
         if (!s.guardRunning) {
+            boolean legacy = s.reportedStack == com.op12.workstation.domain.BootstrapPlan.StackMode.LEGACY_OP12;
             alerts.add(new AlertItem(
                     AlertItem.Severity.CRITICAL,
                     "GUARD_STOPPED",
-                    I18n.t("温控与旁路守护已停止", "Thermal & Charge Guard Stopped"),
-                    I18n.t("oplus_charge_guard 未运行（80% 旁路 / 43.5°C 保护失效）",
-                            "oplus_charge_guard is inactive (80% bypass / 43.5C cap off)"),
+                    I18n.t("温控与电源守护已停止", "Thermal & Power Guard Stopped"),
+                    legacy
+                            ? I18n.t("温控与限充守护未运行（保护已失效）", "Thermal & charge guard is inactive")
+                            : I18n.t("温控守护未运行，高温保护暂未生效", "Thermal guard daemon is inactive"),
                     "guard"
             ));
         }
 
-        if (!s.usbClean) {
+        if (!s.metrics.servicesFresh || !s.metrics.storageFresh || !s.metrics.usbFresh) {
+            alerts.add(new AlertItem(AlertItem.Severity.WARNING, "CACHE_STALE",
+                    I18n.t("后台数据待更新", "Refreshing cached readings"),
+                    I18n.t("硬件实时采样，服务与存储状态待确认", "Hardware live, service or storage data pending"), ""));
+        }
+        if (s.metrics.v2 && s.metrics.storageFresh && (!s.metrics.vaultReady || s.metrics.conflicts > 0)) {
+            alerts.add(new AlertItem(AlertItem.Severity.WARNING, "VAULT",
+                    I18n.t("笔记镜像需要检查", "Check vault mirror"),
+                    s.metrics.vaultReady ? I18n.t("冲突文件 ", "Conflict files ") + s.metrics.conflicts
+                            : I18n.t("镜像目录不可用", "Mirror unavailable"), "obsidian"));
+        }
+        if (s.metrics.usbFresh && !s.usbClean) {
             String fn = s.usbFunction.isEmpty() ? "ncm0" : s.usbFunction;
             alerts.add(new AlertItem(
                     AlertItem.Severity.WARNING,
@@ -54,8 +80,9 @@ public final class AlertEvaluator {
         }
 
         List<String> stoppedDaemons = collectStoppedDaemons(s);
-        if (!stoppedDaemons.isEmpty()) {
-            String firstSvc = !s.sshdRunning ? "sshd" : (!s.syncthingRunning ? "syncthing" : "op12_auto");
+        if (s.metrics.servicesFresh && !stoppedDaemons.isEmpty()) {
+            String firstSvc = stoppedDaemons.contains("sshd") ? "sshd"
+                    : (stoppedDaemons.contains("syncthing") ? "syncthing" : "op12_auto");
             alerts.add(new AlertItem(
                     AlertItem.Severity.WARNING,
                     "DAEMON_STOPPED",
@@ -64,6 +91,9 @@ public final class AlertEvaluator {
                     firstSvc
             ));
         }
+
+        evaluateWatchdogAlerts(s, alerts);
+        evaluateTranscodeAlerts(s, alerts);
 
         if (s.batteryCap > 0 && s.batteryCap <= LOW_BATTERY_THRESHOLD) {
             alerts.add(new AlertItem(
@@ -78,11 +108,99 @@ public final class AlertEvaluator {
         return Collections.unmodifiableList(alerts);
     }
 
+    private static void evaluateWatchdogAlerts(TelemetrySnapshot s, List<AlertItem> alerts) {
+        WatchdogStatus w = s.metrics.watchdog;
+        if (w == null || !w.capable) return;
+        if (w.enabled && !w.daemonAlive) {
+            alerts.add(new AlertItem(
+                    AlertItem.Severity.WARNING,
+                    "WATCH_OFFLINE",
+                    I18n.t("服务巡检守护离线", "Service Watchdog Offline"),
+                    I18n.t("op12_watch 未运行，App 退出后无法自动巡检", "op12_watch is not running"),
+                    "op12_auto"
+            ));
+        } else if (w.daemonAlive && !w.fresh) {
+            alerts.add(new AlertItem(
+                    AlertItem.Severity.WARNING,
+                    "WATCH_STALE",
+                    I18n.t("巡检摘要已过期", "Watchdog Summary Stale"),
+                    I18n.t("超过 180 秒未更新巡检结果，请核查日志", "Supervision summary older than 180s"),
+                    "op12_auto"
+            ));
+        }
+        if (!w.fresh) return;
+        for (ServiceSupervision sv : w.services.values()) {
+            if (!sv.isAttentionState()) continue;
+            String targetId = switch (sv.key) {
+                case "ssh" -> "sshd";
+                case "sync" -> "syncthing";
+                default -> "op12_auto";
+            };
+            AlertItem.Severity sev = "PAUSED".equals(sv.state) || "PORT_CONFLICT".equals(sv.actual)
+                    ? AlertItem.Severity.CRITICAL : AlertItem.Severity.WARNING;
+            String code = "PAUSED".equals(sv.state) ? "WATCH_PAUSED_" + sv.key.toUpperCase(Locale.US)
+                    : "WATCH_DEGRADED_" + sv.key.toUpperCase(Locale.US);
+            alerts.add(new AlertItem(
+                    sev,
+                    code,
+                    sv.key + " · " + sv.stateLabel(),
+                    sv.reasonLabel(),
+                    targetId
+            ));
+        }
+    }
+
+    private static void evaluateTranscodeAlerts(TelemetrySnapshot s, List<AlertItem> alerts) {
+        TranscodeSummary tc = s.metrics.transcode;
+        if (tc == null || !tc.capable) return;
+        if (tc.waiting > 0) {
+            alerts.add(new AlertItem(
+                    AlertItem.Severity.WARNING,
+                    "TCQ_WAITING",
+                    I18n.t("转码队列等待条件 (" + tc.waiting + ")", "Transcode Queue Waiting (" + tc.waiting + ")"),
+                    TranscodeSummary.reasonLabel(tc.activeReason),
+                    "mediacodec"
+            ));
+        }
+        if (tc.interrupted > 0) {
+            alerts.add(new AlertItem(
+                    AlertItem.Severity.WARNING,
+                    "TCQ_INTERRUPTED",
+                    I18n.t("存在已中断的转码任务 (" + tc.interrupted + ")", "Interrupted Transcode Jobs (" + tc.interrupted + ")"),
+                    I18n.t("打开媒体队列确认后可手动重试", "Inspect MediaCodec queue to explicitly retry"),
+                    "mediacodec"
+            ));
+        }
+        if (tc.failed > 0) {
+            alerts.add(new AlertItem(
+                    AlertItem.Severity.WARNING,
+                    "TCQ_FAILED",
+                    I18n.t("存在失败的转码任务 (" + tc.failed + ")", "Failed Transcode Jobs (" + tc.failed + ")"),
+                    I18n.t("打开媒体队列查看失败原因并重试", "Inspect error details and retry in MediaCodec queue"),
+                    "mediacodec"
+            ));
+        }
+    }
+
     private static List<String> collectStoppedDaemons(TelemetrySnapshot s) {
         List<String> stopped = new ArrayList<>(3);
-        if (!s.sshdRunning) stopped.add("sshd");
-        if (!s.syncthingRunning) stopped.add("syncthing");
-        if (!s.autoRunning) stopped.add("op12_auto");
+        // Shizuku non-Root stack does not manage sshd or root adaptive scheduler; avoid false alarms.
+        if (s.reportedStack == com.op12.workstation.domain.BootstrapPlan.StackMode.SHIZUKU_SHELL) {
+            return stopped;
+        }
+        WatchdogStatus w = s.metrics.watchdog;
+        boolean universalRoot = s.reportedStack == com.op12.workstation.domain.BootstrapPlan.StackMode.EDGENODE;
+        if (!universalRoot || (s.debianVersion != null && !s.debianVersion.isEmpty() && !"not installed".equals(s.debianVersion))) {
+            if (!s.sshdRunning && !isIntentionallyOff(w, "sshd")) stopped.add("sshd");
+        }
+        if (!universalRoot && !s.syncthingRunning && !isIntentionallyOff(w, "syncthing")) stopped.add("syncthing");
+        if (!s.autoRunning && !isIntentionallyOff(w, "op12_auto")) stopped.add("op12_auto");
         return stopped;
+    }
+
+    private static boolean isIntentionallyOff(WatchdogStatus w, String uiId) {
+        if (w == null || !w.capable || !w.fresh) return false;
+        ServiceSupervision sv = w.forUiServiceId(uiId);
+        return sv != null && (sv.isIntentionallyOff() || "WAIT_UNLOCK".equals(sv.state));
     }
 }

@@ -40,6 +40,13 @@ public final class AlertEvaluatorTest {
             );
         });
 
+        TestRunner.run("A warm skin reading alone is not a confirmed policy cap", () -> {
+            TelemetrySnapshot s = TelemetryParser.parse(HEALTHY_PAYLOAD + "\nSHELL_TEMP=45000\nTHROTTLED=0", "x", 2000);
+            List<AlertItem> alerts = AlertEvaluator.evaluate(s);
+            TestRunner.assertTrue(alerts.stream().anyMatch(a -> "TEMP_HIGH".equals(a.code)), "skin warning");
+            TestRunner.assertFalse(alerts.stream().anyMatch(a -> "THERMAL_THROTTLE".equals(a.code)), "not capped yet");
+        });
+
         TestRunner.run("AlertEvaluator emits WARNING when USB drifts from No data transfer", () -> {
             String raw = HEALTHY_PAYLOAD.replace("USB_FUNC=", "USB_FUNC=ncm");
             TelemetrySnapshot s = TelemetryParser.parse(raw, "loopback", 1000L);
@@ -69,6 +76,28 @@ public final class AlertEvaluatorTest {
                     alerts.stream().anyMatch(a -> "LOW_BATTERY".equals(a.code)),
                     "lowBattery"
             );
+            AlertItem guardAlert = alerts.stream().filter(a -> "GUARD_STOPPED".equals(a.code)).findFirst().orElse(null);
+            TestRunner.assertTrue(guardAlert != null && !guardAlert.detail.contains("oplus_charge_guard"), "neutralGuardAlert");
+        });
+
+        TestRunner.run("AlertEvaluator avoids false sshd/auto offline alerts on Shizuku non-Root stack", () -> {
+            String shizukuRaw = String.join("\n",
+                    "STACK=SHIZUKU_SHELL",
+                    "USB_FUNC=",
+                    "NCM0_UP=0",
+                    "D_SSHD=",
+                    "D_SYNCTHING=",
+                    "D_AUTO=",
+                    "D_GUARD=501",
+                    "THROTTLED=0",
+                    "BATT_CAP=82",
+                    "BATT_TEMP=300",
+                    "SHELL_TEMP=31000",
+                    "BATT_STAT=Charging"
+            );
+            TelemetrySnapshot s = TelemetryParser.parse(shizukuRaw, "loopback", 2000L);
+            List<AlertItem> alerts = AlertEvaluator.evaluate(s);
+            TestRunner.assertFalse(alerts.stream().anyMatch(a -> "DAEMON_STOPPED".equals(a.code)), "noFalseDaemonAlarmOnShizuku");
         });
     }
 }

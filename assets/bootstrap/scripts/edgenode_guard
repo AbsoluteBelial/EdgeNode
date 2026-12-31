@@ -1,24 +1,37 @@
 #!/system/bin/sh
-# EdgeNode Universal Thermal & 80% Charge Bypass Guard
-BASE=/data/adb/edgenode
+# EdgeNode Universal Thermal & Charge Bypass Guard (strict managed PID verified)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/adb/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+else
+  BASE=/data/adb/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+fi
+. "$BASE/bin/edgenode_lib.sh"
 [ -f "$BASE/etc/hardware.env" ] && . "$BASE/etc/hardware.env"
+
 PIDF="$BASE/run/guard.pid"
+METAF="$BASE/run/guard.meta"
 LOGF="$BASE/log/guard.log"
 THROTTLEF="$BASE/run/throttled"
 mkdir -p "$BASE/run" "$BASE/log" 2>/dev/null || true
 
 read_temp_mc() {
+  [ -n "${1:-}" ] && [ -r "$1" ] || { echo 0; return; }
   raw=$(cat "$1" 2>/dev/null || echo 0)
   case "$raw" in ''|*[!0-9-]*) echo 0; return ;; esac
-  if [ "$raw" -lt 1000 ]; then
-    echo $((raw * 100))
-  else
-    echo "$raw"
-  fi
+  if [ "$raw" -lt 1000 ]; then echo $((raw * 100)); else echo "$raw"; fi
 }
 
 loop_daemon() {
-  echo $$ > "$PIDF"
+  en_write_managed "$PIDF" "$METAF" "$$" "edgenode_guard" || exit 1
   echo "$(date '+%m-%d %H:%M:%S') guard started pid=$$ shell=${SHELL_ZONE:-none} bypass=${BYPASS_NODE:-none}" >> "$LOGF"
   bypass_on=0
   throttled=0
@@ -27,8 +40,7 @@ loop_daemon() {
     batt_mc=$(read_temp_mc /sys/class/power_supply/battery/temp)
     shell_mc=$(read_temp_mc "${SHELL_ZONE:-/sys/class/power_supply/battery/temp}")
 
-    # 80% bypass hysteresis (76% resume / 80% bypass) if OEM exposes writable node
-    if [ -n "$BYPASS_NODE" ] && [ -w "$BYPASS_NODE" ]; then
+    if [ -n "${BYPASS_NODE:-}" ] && [ -w "$BYPASS_NODE" ]; then
       if [ "$cap" -ge 80 ] && [ "$bypass_on" -eq 0 ]; then
         echo "$BYPASS_ENABLE_VAL" > "$BYPASS_NODE" 2>/dev/null || true
         bypass_on=1
@@ -40,11 +52,10 @@ loop_daemon() {
       fi
     fi
 
-    # Soft CPU thermal guard (43.5C shell or 42.0C battery; recover < 40.5C / 39.5C)
     if [ "$shell_mc" -ge 43500 ] || [ "$batt_mc" -ge 42000 ]; then
       if [ "$throttled" -eq 0 ]; then
-        touch "$THROTTLEF"
-        [ -n "$PRIME_POLICY" ] && [ -w "$PRIME_POLICY/scaling_max_freq" ] && [ -n "$PRIME_CAP" ] && echo "$PRIME_CAP" > "$PRIME_POLICY/scaling_max_freq" 2>/dev/null || true
+        : > "$THROTTLEF"
+        [ -n "${PRIME_POLICY:-}" ] && [ -w "$PRIME_POLICY/scaling_max_freq" ] && [ -n "${PRIME_CAP:-}" ] && echo "$PRIME_CAP" > "$PRIME_POLICY/scaling_max_freq" 2>/dev/null || true
         throttled=1
         echo "$(date '+%m-%d %H:%M:%S') thermal_throttle=ON shell=${shell_mc} batt=${batt_mc}" >> "$LOGF"
       fi
@@ -58,28 +69,32 @@ loop_daemon() {
   done
 }
 
-case "${1:-status}" in
+case "${1:-}" in
   start)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_guard"; then
       echo "[edgenode_guard] already running (pid=$(cat "$PIDF"))"
       exit 0
     fi
     nohup sh "$0" _daemon </dev/null >/dev/null 2>&1 &
     sleep 1
-    echo "[edgenode_guard] started (pid=$(cat "$PIDF" 2>/dev/null))"
+    en_verify_managed "$PIDF" "$METAF" "edgenode_guard" || { echo "[edgenode_guard] ERROR: failed to start" >&2; exit 1; }
+    echo "[edgenode_guard] started (pid=$(cat "$PIDF"))"
     ;;
   stop)
-    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$PIDF" "$THROTTLEF"
-    [ -n "$BYPASS_NODE" ] && [ -w "$BYPASS_NODE" ] && echo "$BYPASS_DISABLE_VAL" > "$BYPASS_NODE" 2>/dev/null || true
-    echo "[edgenode_guard] stopped"
+    en_stop_managed "$PIDF" "$METAF" "edgenode_guard" "guard" "edgenode_guard" || exit 1
+    rm -f "$THROTTLEF"
+    [ -n "${BYPASS_NODE:-}" ] && [ -w "$BYPASS_NODE" ] && echo "$BYPASS_DISABLE_VAL" > "$BYPASS_NODE" 2>/dev/null || true
     ;;
   _daemon) loop_daemon ;;
-  status|*)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+  status)
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_guard"; then
       echo "[edgenode_guard] running (pid=$(cat "$PIDF"))"
     else
       echo "[edgenode_guard] stopped"
     fi
+    ;;
+  *)
+    echo "Usage: edgenode_guard {start|stop|status}" >&2
+    exit 64
     ;;
 esac

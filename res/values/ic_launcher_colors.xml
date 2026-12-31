@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- EdgeNode Adaptive Launcher Icon Palette (Hue-shifted oceanic blue-teal) -->
+    <color name="ic_launcher_bg_top">#148DA6</color>
+    <color name="ic_launcher_bg_mid">#0B5B82</color>
+    <color name="ic_launcher_bg_bottom">#072B47</color>
+    <color name="ic_launcher_bg_glow">#3D2EE0D6</color>
+    <color name="ic_launcher_fg_spine_top">#FFFFFF</color>
+    <color name="ic_launcher_fg_spine_bottom">#E4F4FA</color>
+    <color name="ic_launcher_fg_node_start">#4EE0D8</color>
+    <color name="ic_launcher_fg_node_end">#8FFBF0</color>
+    <color name="ic_launcher_monochrome">#FFFFFFFF</color>
+</resources>

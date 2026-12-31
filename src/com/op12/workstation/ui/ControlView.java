@@ -1,16 +1,16 @@
 package com.op12.workstation.ui;
 
 import android.content.Context;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.op12.workstation.data.RuntimeLocator;
 import com.op12.workstation.domain.BootstrapPlan.PrivilegeMode;
 import com.op12.workstation.domain.ReleaseChecker.ReleaseInfo;
+import com.op12.workstation.domain.ServiceActionPolicy;
 import com.op12.workstation.model.TelemetrySnapshot;
 import com.op12.workstation.ui.DesignSystem.ButtonVariant;
 import com.op12.workstation.util.I18n;
@@ -24,24 +24,29 @@ public final class ControlView extends ScrollView {
     private static final String[] MODES = {"daily", "workstation", "powersave"};
 
     private final LinearLayout root;
+    private final LinearLayout perfMetaWrap, privHeaderWrap;
     private final LinearLayout maintGrid, diagGrid;
     private final LinearLayout[] responsiveCards;
     private final TextView secPerf, secMaint, secDiag, secPref, secLog, secAbout;
-    private final TextView[] modeButtons = new TextView[3];
-    private final TextView[] langButtons = new TextView[2];
+    private final TextView txtMaintHint, txtDiagHint, txtPrivHint;
+    private final SegmentedControl perfControl;
+    private final SegmentedControl langControl;
     private final TextView txtScheduleMeta, btnUnlock, txtPrivilege, btnOpenApatch, txtLogs;
     private final TextView btnUsb, btnFileshare, btnSshd, btnSync, btnAuto, btnCopyId;
     private final TextView btnDoctor, btnTop, btnExportDiag, btnDeployCenter;
     private final TextView txtAboutMeta, txtUpdateStatus, btnCheckUpdate, btnOpenGithub;
-    private final LinearLayout diagOutputCard;
-    private final TextView txtDiagTitle, btnCopyDiag, btnHideDiag, txtDiagBody;
+    private final ConsoleOutputCard diagOutputCard;
     private final TextView[] shellActionBtns;
-    private final GradientDrawable activeSegBg;
-    private final GradientDrawable activeLangBg;
 
     private PrivilegeMode privilegeMode = PrivilegeMode.NONE;
     private boolean shizukuAlive = false;
     private boolean fileshareActive = false;
+    private boolean sshdActive = false;
+    private boolean syncActive = false;
+    private boolean autoActive = false;
+    private TelemetrySnapshot lastSnapshot = null;
+    private String lastMeshIp = "";
+    private boolean lastServicesFresh = false;
     private String lastMode = "";
     private String appVersion = "";
     private ReleaseInfo pendingRelease = null;
@@ -52,167 +57,148 @@ public final class ControlView extends ScrollView {
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
 
-        activeSegBg = DesignSystem.activeSegmentBg(ctx);
-        activeLangBg = DesignSystem.activeSegmentBg(ctx);
-
         root = DesignSystem.col(ctx);
 
-        // 1. Performance Profile Segmented Control
+        // === ZONE 1: Daily Operations (Performance Profile & Routine Maintenance) ===
         secPerf = DesignSystem.sectionLabel(ctx, "");
         root.addView(secPerf);
-        LinearLayout perfCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
-        LinearLayout seg = DesignSystem.segmentTrack(ctx);
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            TextView b = DesignSystem.segmentBtn(ctx, false);
-            b.setOnClickListener(v -> onAction.accept("perf:" + MODES[idx], I18n.perfMode(MODES[idx])));
-            modeButtons[i] = b;
-            seg.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        perfCard.addView(seg);
+        LinearLayout perfCard = DesignSystem.card(ctx, DesignSystem.SPACE_4);
+        perfControl = new SegmentedControl(ctx, 3, false, idx ->
+                onAction.accept("perf:" + MODES[idx], I18n.perfMode(MODES[idx])));
+        perfCard.addView(perfControl);
 
-        LinearLayout metaRow = DesignSystem.row(ctx);
-        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        perfMetaWrap = DesignSystem.row(ctx);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
-        metaRow.setLayoutParams(mLp);
+        perfMetaWrap.setLayoutParams(mLp);
 
-        txtScheduleMeta = DesignSystem.tv(ctx, "--",
+        txtScheduleMeta = DesignSystem.tnum(ctx, "--",
                 DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_SECONDARY, false);
-        metaRow.addView(txtScheduleMeta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
         btnUnlock = DesignSystem.chip(ctx, "",
-                DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
+                DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         btnUnlock.setVisibility(GONE);
         btnUnlock.setOnClickListener(v -> onAction.accept("perf:unlock", I18n.t("解除锁定", "Unlock")));
-        metaRow.addView(btnUnlock);
-        perfCard.addView(metaRow);
+        perfCard.addView(perfMetaWrap);
         root.addView(perfCard);
 
-        // 2. Maintenance Responsive Action Grid (2x3 Compact -> 3x2 Medium/Expanded)
         secMaint = DesignSystem.sectionLabel(ctx, "");
         root.addView(secMaint);
         LinearLayout gridCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
+        txtMaintHint = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+        LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mhLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
+        gridCard.addView(txtMaintHint, mhLp);
 
         btnUsb = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
         btnUsb.setOnClickListener(v -> onAction.accept("usb:reset", I18n.t("复位纯充电", "Reset USB Charge")));
         btnFileshare = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
-        btnFileshare.setOnClickListener(v -> onAction.accept(
-                fileshareActive ? "svc:fileshare-stop" : "svc:fileshare-start",
-                fileshareActive ? "Stop FileShare" : "Start FileShare"));
+        btnFileshare.setOnClickListener(v -> {
+            String key = fileshareActive ? "svc:fileshare-stop" : "svc:fileshare-start";
+            if (!ServiceActionPolicy.evaluate(key, lastSnapshot, RuntimeLocator.getDetected(), privilegeMode).allowed) {
+                return;
+            }
+            onAction.accept(
+                    key,
+                    fileshareActive ? I18n.t("停止文件网关", "Stop Gateway") : I18n.t("开启文件网关", "Start Gateway"));
+        });
         btnSshd = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
-        btnSshd.setOnClickListener(v -> onAction.accept("svc:sshd-start", "Start SSHD :8022"));
+        btnSshd.setOnClickListener(v -> onAction.accept(
+                sshdActive ? "svc:sshd-restart" : "svc:sshd-start",
+                sshdActive ? I18n.t("重启 OpenSSH", "Restart OpenSSH") : I18n.t("启动 OpenSSH", "Start OpenSSH")));
         btnSync = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
-        btnSync.setOnClickListener(v -> onAction.accept("svc:syncthing-start", "Start Syncthing"));
+        btnSync.setOnClickListener(v -> onAction.accept(
+                syncActive ? "svc:syncthing-restart" : "svc:syncthing-start",
+                syncActive ? I18n.t("重启 Syncthing", "Restart Syncthing") : I18n.t("启动 Syncthing", "Start Syncthing")));
         btnAuto = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
-        btnAuto.setOnClickListener(v -> onAction.accept("svc:auto-start", "Start Scheduler"));
+        btnAuto.setOnClickListener(v -> onAction.accept(
+                "svc:auto-start",
+                autoActive ? I18n.t("确保调度器在线", "Ensure Scheduler") : I18n.t("启动性能调度器", "Start Scheduler")));
         btnCopyId = DesignSystem.btn(ctx, "", ButtonVariant.TINTED);
-        btnCopyId.setOnClickListener(v -> onAction.accept("ui:copy-st-id", "Copy Syncthing ID"));
+        btnCopyId.setOnClickListener(v -> onAction.accept("ui:copy-st-id", I18n.t("复制节点 ID", "Copy Syncthing ID")));
 
         maintGrid = DesignSystem.col(ctx);
         gridCard.addView(maintGrid);
         root.addView(gridCard);
 
-        // 3. Diagnostics & Provisioning Grid (2x2 Compact -> 4x1 Medium/Expanded)
+        // === ZONE 2: Read-Only Diagnostics & Inspection ===
         secDiag = DesignSystem.sectionLabel(ctx, "");
         root.addView(secDiag);
         LinearLayout diagCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
+        txtDiagHint = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+        LinearLayout.LayoutParams dhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dhLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
+        diagCard.addView(txtDiagHint, dhLp);
+
         btnDoctor = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
         btnDoctor.setOnClickListener(v -> onAction.accept("diag:sys:doctor", I18n.t("节点体检", "Node Doctor")));
         btnTop = DesignSystem.btn(ctx, "", ButtonVariant.SECONDARY);
         btnTop.setOnClickListener(v -> onAction.accept("diag:sys:top", I18n.t("进程与端口", "Top & Ports")));
         btnExportDiag = DesignSystem.btn(ctx, "", ButtonVariant.TINTED);
         btnExportDiag.setOnClickListener(v -> onAction.accept("ui:export-diag", I18n.t("导出诊断报告", "Export Diagnostics")));
-        btnDeployCenter = DesignSystem.btn(ctx, "", ButtonVariant.PRIMARY);
-        btnDeployCenter.setOnClickListener(v -> onAction.accept("ui:open-deploy", I18n.t("打开部署中心", "Provisioning Center")));
 
         diagGrid = DesignSystem.col(ctx);
         diagCard.addView(diagGrid);
         root.addView(diagCard);
 
-        // Collapsible Diagnostics Console Output
-        diagOutputCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
-        diagOutputCard.setVisibility(GONE);
-        LinearLayout dHdr = DesignSystem.row(ctx);
-        dHdr.setGravity(Gravity.CENTER_VERTICAL);
-        txtDiagTitle = DesignSystem.tv(ctx, "",
-                DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.ACCENT, true);
-        dHdr.addView(txtDiagTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        btnCopyDiag = DesignSystem.textAction(ctx, "", DesignSystem.ACCENT);
-        dHdr.addView(btnCopyDiag);
-
-        btnHideDiag = DesignSystem.textAction(ctx, "", DesignSystem.TEXT_TERTIARY);
-        btnHideDiag.setOnClickListener(v -> diagOutputCard.setVisibility(GONE));
-        dHdr.addView(btnHideDiag);
-        diagOutputCard.addView(dHdr);
-
-        txtDiagBody = DesignSystem.consoleBox(ctx);
-        btnCopyDiag.setOnClickListener(v -> onAction.accept("ui:copy-diag-out", txtDiagBody.getText().toString()));
-        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dbLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
-        diagOutputCard.addView(txtDiagBody, dbLp);
+        // Collapsible Redacted Diagnostics Console Output
+        diagOutputCard = new ConsoleOutputCard(ctx, DesignSystem.SPACE_6,
+                text -> onAction.accept("ui:copy-diag-out", text));
         root.addView(diagOutputCard);
 
         shellActionBtns = new TextView[]{btnUsb, btnFileshare, btnSshd, btnSync, btnDoctor, btnTop};
 
-        // 4. Interface Language Preference
-        secPref = DesignSystem.sectionLabel(ctx, "");
-        root.addView(secPref);
-        LinearLayout langCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
-        LinearLayout langSeg = DesignSystem.segmentTrack(ctx);
-        langButtons[0] = DesignSystem.segmentBtn(ctx, false);
-        langButtons[0].setText("简体中文");
-        langButtons[0].setOnClickListener(v -> onLangSelect.accept(I18n.Lang.ZH));
-        langButtons[1] = DesignSystem.segmentBtn(ctx, false);
-        langButtons[1].setText("English");
-        langButtons[1].setOnClickListener(v -> onLangSelect.accept(I18n.Lang.EN));
-        langSeg.addView(langButtons[0], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        langSeg.addView(langButtons[1], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        langCard.addView(langSeg);
-        root.addView(langCard);
-
-        // 5. Privilege & Activity Log
+        // === ZONE 3: Privilege, Provisioning & Audit (High-Privilege / System-Modifying Gate) ===
         secLog = DesignSystem.sectionLabel(ctx, "");
         root.addView(secLog);
         LinearLayout logCard = DesignSystem.card(ctx, DesignSystem.SPACE_6);
-        LinearLayout privRow = DesignSystem.row(ctx);
-        privRow.setGravity(Gravity.CENTER_VERTICAL);
+        privHeaderWrap = DesignSystem.row(ctx);
         txtPrivilege = DesignSystem.tv(ctx, "",
                 DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_SECONDARY, true);
-        privRow.addView(txtPrivilege, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
         btnOpenApatch = DesignSystem.chip(ctx, "",
-                DesignSystem.ACCENT, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
+                DesignSystem.ACCENT_DEEP, DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP);
         btnOpenApatch.setOnClickListener(v -> onAction.accept(
                 shizukuAlive ? "ui:auth-shizuku" : "ui:open-apatch",
                 shizukuAlive ? "Authorize Shizuku" : "Open APatch"));
-        LinearLayout.LayoutParams oaLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        oaLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
-        privRow.addView(btnOpenApatch, oaLp);
-        logCard.addView(privRow);
+        logCard.addView(privHeaderWrap);
 
-        View div = DesignSystem.hairline(ctx, DesignSystem.SPACE_0);
-        LinearLayout.LayoutParams dLp = (LinearLayout.LayoutParams) div.getLayoutParams();
-        dLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
-        dLp.bottomMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_3);
-        logCard.addView(div, dLp);
+        txtPrivHint = DesignSystem.tv(ctx, "",
+                DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+        LinearLayout.LayoutParams phLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        phLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+        logCard.addView(txtPrivHint, phLp);
 
-        txtLogs = DesignSystem.mono(ctx, "",
+        btnDeployCenter = DesignSystem.btn(ctx, "", ButtonVariant.PRIMARY);
+        btnDeployCenter.setOnClickListener(v -> onAction.accept("ui:open-deploy", I18n.t("打开部署中心", "Provisioning Center")));
+        logCard.addView(DesignSystem.withTop(ctx, btnDeployCenter, DesignSystem.SPACE_3));
+
+        logCard.addView(DesignSystem.divider(ctx, DesignSystem.SPACE_4, DesignSystem.SPACE_3));
+
+        txtLogs = DesignSystem.tnum(ctx, "",
                 DesignSystem.TYPE_CODE, DesignSystem.LH_CODE, DesignSystem.TEXT_SECONDARY, false);
         logCard.addView(txtLogs);
         root.addView(logCard);
 
-        // 6. About & GitHub OTA Updates Card
+        // === ZONE 4: Interface Preferences & Updates ===
+        secPref = DesignSystem.sectionLabel(ctx, "");
+        root.addView(secPref);
+        LinearLayout langCard = DesignSystem.card(ctx, DesignSystem.SPACE_4);
+        langControl = new SegmentedControl(ctx, 2, false, idx ->
+                onLangSelect.accept(idx == 0 ? I18n.Lang.ZH : I18n.Lang.EN));
+        langControl.setLabels("简体中文", "English");
+        langCard.addView(langControl);
+        root.addView(langCard);
+
         secAbout = DesignSystem.sectionLabel(ctx, "");
         root.addView(secAbout);
         LinearLayout aboutCard = DesignSystem.card(ctx, DesignSystem.SPACE_0);
-        txtAboutMeta = DesignSystem.tv(ctx, "EdgeNode · MIT · AbsoluteBelial/EdgeNode",
+        txtAboutMeta = DesignSystem.tnum(ctx, "EdgeNode · MIT · AbsoluteBelial/EdgeNode",
                 DesignSystem.TYPE_BODY, DesignSystem.LH_BODY, DesignSystem.TEXT_PRIMARY, true);
-        txtAboutMeta.setFontFeatureSettings("tnum");
         aboutCard.addView(txtAboutMeta);
 
         txtUpdateStatus = DesignSystem.tv(ctx, "",
@@ -258,41 +244,102 @@ public final class ControlView extends ScrollView {
         for (LinearLayout c : responsiveCards) {
             c.setPadding(padPx, padPx, padPx, padPx);
         }
+
+        boolean stackedPair = ctx.getResources().getConfiguration().fontScale >= 1.25f
+                || ctx.getResources().getConfiguration().screenWidthDp < 380;
+        layoutAdaptivePair(ctx, perfMetaWrap, txtScheduleMeta, btnUnlock, stackedPair);
+        layoutAdaptivePair(ctx, privHeaderWrap, txtPrivilege, btnOpenApatch, stackedPair);
+
         DesignSystem.populateAdaptiveGrid(ctx, maintGrid,
                 Arrays.asList(btnUsb, btnFileshare, btnSshd, btnSync, btnAuto, btnCopyId),
                 2, 3, 3, DesignSystem.SPACE_2, DesignSystem.SPACE_2);
-        DesignSystem.populateAdaptiveGrid(ctx, diagGrid,
-                Arrays.asList(btnDoctor, btnTop, btnExportDiag, btnDeployCenter),
-                2, 4, 4, DesignSystem.SPACE_2, DesignSystem.SPACE_2);
+
+        // Read-only diagnostics: 2 + 1 full-width on compact (zero orphan hole), 3-col on medium/expanded
+        diagGrid.removeAllViews();
+        detach(btnDoctor);
+        detach(btnTop);
+        detach(btnExportDiag);
+        if (DesignSystem.windowSizeClass(ctx) == DesignSystem.WindowSizeClass.COMPACT) {
+            diagGrid.addView(DesignSystem.gridRow24(ctx,
+                    new View[]{btnDoctor, btnTop},
+                    new int[]{12, 12},
+                    DesignSystem.SPACE_2,
+                    DesignSystem.SPACE_2));
+            diagGrid.addView(btnExportDiag, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            diagGrid.addView(DesignSystem.gridRow24(ctx,
+                    new View[]{btnDoctor, btnTop, btnExportDiag},
+                    new int[]{8, 8, 8},
+                    DesignSystem.SPACE_2,
+                    DesignSystem.SPACE_0));
+        }
+    }
+
+    private static void layoutAdaptivePair(Context ctx, LinearLayout container, View lead, View trail, boolean stack) {
+        detach(lead);
+        detach(trail);
+        container.removeAllViews();
+        if (stack) {
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setGravity(Gravity.START);
+            container.addView(lead, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+            container.addView(trail, tLp);
+        } else {
+            container.setOrientation(LinearLayout.HORIZONTAL);
+            container.setGravity(Gravity.CENTER_VERTICAL);
+            container.addView(lead, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tLp.leftMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+            container.addView(trail, tLp);
+        }
     }
 
     public void applyLanguage() {
-        secPerf.setText(I18n.t("性能调度（下拉通知栏支持快捷磁贴）", "PERFORMANCE PROFILE (QS TILE READY)"));
-        secMaint.setText(I18n.t("节点快捷维护", "QUICK MAINTENANCE"));
-        secDiag.setText(I18n.t("实时巡检与诊断", "INSPECTOR & DIAGNOSTICS"));
-        secPref.setText(I18n.t("界面语言", "INTERFACE LANGUAGE"));
-        secLog.setText(I18n.t("权限与审计记录", "PRIVILEGE & ACTIVITY"));
-        secAbout.setText(I18n.t("关于与版本更新", "ABOUT & UPDATES"));
+        secPerf.setText(I18n.t("日常运维 · 性能调度", "Daily ops · Performance profile"));
+        secMaint.setText(I18n.t("日常运维 · 服务维护", "Daily ops · Service maintenance"));
+        txtMaintHint.setText(I18n.t(
+                "常规服务启停与 USB 隔离复位，按当前权限栈自动门禁",
+                "Routine service toggles & USB charge lock, gated by active privilege stack"));
+        secDiag.setText(I18n.t("只读诊断检查", "Read-only diagnostics"));
+        txtDiagHint.setText(I18n.t(
+                "只读体检、进程端口查看与脱敏快照导出，不修改系统配置",
+                "Read-only checks, listening ports & redacted snapshot; zero system writes"));
+        secLog.setText(I18n.t("授权、部署与审计", "Privilege, provisioning & audit"));
+        txtPrivHint.setText(I18n.t(
+                "三栈权限降级门禁：未授权时保持只读；部署与卸载请在部署中心预检并二次确认",
+                "3-stack privilege gating: read-only without grant; deploy & uninstall require pre-flight and 2-tap confirm"));
+        secPref.setText(I18n.t("界面语言", "Language"));
+        secAbout.setText(I18n.t("关于与更新", "About & updates"));
 
-        for (int i = 0; i < 3; i++) modeButtons[i].setText(I18n.perfMode(MODES[i]));
+        perfControl.setLabels(I18n.perfMode(MODES[0]), I18n.perfMode(MODES[1]), I18n.perfMode(MODES[2]));
         btnUnlock.setText(I18n.t("恢复自动", "Auto"));
         btnUsb.setText(I18n.t("复位 USB 纯充电", "Reset USB Charge"));
-        btnFileshare.setText(fileshareActive ? I18n.t("停止文件网关", "Stop Gateway") : I18n.t("开启文件网关", "Start Gateway"));
-        btnSshd.setText(I18n.t("启动 OpenSSH", "Start OpenSSH"));
-        btnSync.setText(I18n.t("启动 Syncthing", "Start Syncthing"));
-        btnAuto.setText(I18n.t("启动性能调度器", "Start Scheduler"));
+        updateLiveMaintenanceLabels();
         btnCopyId.setText(I18n.t("复制节点 ID", "Copy Node ID"));
         btnDoctor.setText(I18n.t("节点全面体检", "Node Doctor"));
         btnTop.setText(I18n.t("进程与监听端口", "Top & Ports"));
-        btnExportDiag.setText(I18n.t("复制诊断快照", "Copy Diag"));
-        btnDeployCenter.setText(I18n.t("一键部署中心", "Deploy Center"));
-        btnCopyDiag.setText(I18n.t("复制", "Copy"));
-        btnHideDiag.setText(I18n.t("隐藏", "Hide"));
-        btnOpenApatch.setText(I18n.t("打开 APatch", "Open APatch"));
+        btnExportDiag.setText(I18n.t("复制脱敏诊断快照", "Copy Redacted Snapshot"));
+        btnDeployCenter.setText(I18n.t("进入一键部署中心（预检与卸载）", "Open Provisioning Center (Preflight & Uninstall)"));
+        diagOutputCard.applyLanguage();
         btnOpenGithub.setText(I18n.t("GitHub 仓库", "GitHub Repo"));
         refreshAboutCard();
-        updateLangHighlight();
+        langControl.setSelectedIndex(I18n.isZh() ? 0 : 1, false);
         updatePrivilegeLabel();
+    }
+
+    private void updateLiveMaintenanceLabels() {
+        btnFileshare.setText(fileshareActive ? I18n.t("停止文件网关", "Stop Gateway") : I18n.t("开启文件网关", "Start Gateway"));
+        DesignSystem.applyButtonStyle(btnFileshare, fileshareActive ? ButtonVariant.TINTED : ButtonVariant.SECONDARY);
+        btnSshd.setText(sshdActive ? I18n.t("重启 OpenSSH", "Restart OpenSSH") : I18n.t("启动 OpenSSH", "Start OpenSSH"));
+        btnSync.setText(syncActive ? I18n.t("重启 Syncthing", "Restart Syncthing") : I18n.t("启动 Syncthing", "Start Syncthing"));
+        btnAuto.setText(autoActive ? I18n.t("校验性能调度器", "Check Scheduler") : I18n.t("启动性能调度器", "Start Scheduler"));
     }
 
     public void setAppVersion(String version) {
@@ -350,17 +397,11 @@ public final class ControlView extends ScrollView {
     }
 
     public void showDiagRunning(String label) {
-        diagOutputCard.setVisibility(VISIBLE);
-        txtDiagTitle.setText(I18n.t("正在巡检: ", "Inspecting: ") + label);
-        txtDiagTitle.setTextColor(DesignSystem.ACCENT);
-        txtDiagBody.setText(I18n.t("请稍候...", "Running..."));
+        diagOutputCard.showRunning(I18n.t("正在巡检: ", "Inspecting: "), label, I18n.t("请稍候...", "Running..."));
     }
 
     public void showDiagOutput(String label, boolean ok, String output) {
-        diagOutputCard.setVisibility(VISIBLE);
-        txtDiagTitle.setText((ok ? I18n.t("完成: ", "OK: ") : I18n.t("失败: ", "ERR: ")) + label);
-        txtDiagTitle.setTextColor(ok ? DesignSystem.OK : DesignSystem.ERR);
-        txtDiagBody.setText(output == null || output.isEmpty() ? I18n.t("(无输出)", "(No output)") : output);
+        diagOutputCard.showOutput(label, ok, output);
     }
 
     public void setPrivilegeMode(PrivilegeMode mode, boolean shizukuAlive) {
@@ -370,18 +411,42 @@ public final class ControlView extends ScrollView {
         updatePrivilegeLabel();
     }
 
+    public void clearLiveSnapshot() {
+        this.lastSnapshot = null;
+        this.lastMeshIp = "";
+        this.lastServicesFresh = false;
+        applyPrivilegeEnabled();
+    }
+
     public void render(TelemetrySnapshot s) {
+        this.lastSnapshot = s;
+        String meshIp = ServiceActionPolicy.meshIp(s);
+        boolean servicesFresh = s.metrics != null && s.metrics.servicesFresh;
+        boolean statesChanged = fileshareActive != s.fileshareRunning
+                || sshdActive != s.sshdRunning
+                || syncActive != s.syncthingRunning
+                || autoActive != s.autoRunning
+                || !meshIp.equals(lastMeshIp)
+                || servicesFresh != lastServicesFresh;
         fileshareActive = s.fileshareRunning;
-        btnFileshare.setText(fileshareActive ? I18n.t("停止文件网关", "Stop Gateway") : I18n.t("开启文件网关", "Start Gateway"));
+        sshdActive = s.sshdRunning;
+        syncActive = s.syncthingRunning;
+        autoActive = s.autoRunning;
+        lastMeshIp = meshIp;
+        lastServicesFresh = servicesFresh;
+        if (statesChanged) {
+            updateLiveMaintenanceLabels();
+            applyPrivilegeEnabled();
+        }
 
         if (!s.perfMode.equalsIgnoreCase(lastMode)) {
+            boolean animate = !lastMode.isEmpty();
             lastMode = s.perfMode;
-            for (int i = 0; i < 3; i++) {
-                boolean active = MODES[i].equalsIgnoreCase(s.perfMode);
-                modeButtons[i].setSelected(active);
-                modeButtons[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_SECONDARY);
-                modeButtons[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                modeButtons[i].setBackground(active ? activeSegBg : null);
+            for (int i = 0; i < MODES.length; i++) {
+                if (MODES[i].equalsIgnoreCase(s.perfMode)) {
+                    perfControl.setSelectedIndex(i, animate);
+                    break;
+                }
             }
         }
 
@@ -394,17 +459,6 @@ public final class ControlView extends ScrollView {
 
     public void renderLogs(List<String> recentLogs) {
         txtLogs.setText(String.join("\n", recentLogs));
-    }
-
-    private void updateLangHighlight() {
-        int activeIdx = I18n.isZh() ? 0 : 1;
-        for (int i = 0; i < 2; i++) {
-            boolean active = i == activeIdx;
-            langButtons[i].setSelected(active);
-            langButtons[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_SECONDARY);
-            langButtons[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            langButtons[i].setBackground(active ? activeLangBg : null);
-        }
     }
 
     private void updatePrivilegeLabel() {
@@ -432,13 +486,24 @@ public final class ControlView extends ScrollView {
     private void applyPrivilegeEnabled() {
         boolean hasRoot = privilegeMode.hasRoot();
         boolean hasShell = privilegeMode.hasShell();
-        for (TextView b : modeButtons) {
-            DesignSystem.setEnabledVisual(b, hasRoot);
-        }
+        perfControl.setInteractive(hasRoot);
         DesignSystem.setEnabledVisual(btnAuto, hasRoot);
         for (TextView b : shellActionBtns) {
-            DesignSystem.setEnabledVisual(b, hasShell);
+            if (b == btnFileshare) {
+                String fsKey = fileshareActive ? "svc:fileshare-stop" : "svc:fileshare-start";
+                boolean fsAllowed = ServiceActionPolicy.evaluate(
+                        fsKey, lastSnapshot, RuntimeLocator.getDetected(), privilegeMode).allowed;
+                DesignSystem.setEnabledVisual(b, fsAllowed);
+            } else {
+                DesignSystem.setEnabledVisual(b, hasShell);
+            }
         }
         DesignSystem.setEnabledVisual(btnUnlock, hasRoot);
+    }
+
+    private static void detach(View v) {
+        if (v.getParent() instanceof ViewGroup vg) {
+            vg.removeView(v);
+        }
     }
 }

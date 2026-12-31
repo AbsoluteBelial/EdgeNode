@@ -1,34 +1,73 @@
 #!/system/bin/sh
-BASE=/data/adb/edgenode
-BB="$BASE/bin/busybox"
+# EdgeNode Universal Loopback Telemetry Controller (strict managed PID + socket ownership)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/adb/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+else
+  BASE=/data/adb/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+fi
+. "$BASE/bin/edgenode_lib.sh"
+
 PIDF="$BASE/run/mon.pid"
+METAF="$BASE/run/mon.meta"
+CGI="$BASE/bin/edgenode_mon_cgi"
 mkdir -p "$BASE/run" 2>/dev/null || true
 
-case "${1:-status}" in
+case "${1:-}" in
   start)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+    if en_verify_managed "$PIDF" "$METAF" "$CGI" && en_pid_owns_socket "$(cat "$PIDF")" 18081 "127.0.0.1" 0; then
       echo "[edgenode_mon] already running (pid=$(cat "$PIDF"))"
       exit 0
     fi
-    if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:18081'; then
-      echo "[edgenode_mon] port 127.0.0.1:18081 already served"
-      exit 0
+    if en_port_any_listener 18081 "127.0.0.1"; then
+      echo "[edgenode_mon] ERROR: 127.0.0.1:18081 occupied by unmanaged process" >&2
+      exit 1
     fi
-    nohup "$BB" tcpsvd -c 8 127.0.0.1 18081 "$BASE/bin/edgenode_mon_cgi" </dev/null >/dev/null 2>&1 &
-    echo $! > "$PIDF"
-    sleep 1
-    echo "[edgenode_mon] started pid=$(cat "$PIDF") bind=127.0.0.1:18081"
+    [ -x "$CGI" ] || { echo "[edgenode_mon] ERROR: missing $CGI" >&2; exit 1; }
+    nohup "$BB" tcpsvd -c 8 127.0.0.1 18081 "$CGI" </dev/null >/dev/null 2>&1 &
+    _pid=$!
+    _ok=0
+    _tries=15
+    if en_is_mock_proc; then _tries=2; fi
+    _i=0
+    while [ "$_i" -lt "$_tries" ]; do
+      if en_pid_alive "$_pid" && en_pid_owns_socket "$_pid" 18081 "127.0.0.1" 0; then
+        _ok=1
+        break
+      fi
+      en_pid_alive "$_pid" || break
+      if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 150000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+    done
+    if [ "$_ok" != "1" ] || ! en_write_managed "$PIDF" "$METAF" "$_pid" "$CGI"; then
+      if en_pid_alive "$_pid"; then
+        _fc=$(en_read_cmdline "$_pid" || true)
+        case "$_fc" in *"$CGI"*) en_signal_pid TERM "$_pid" || true ;; esac
+      fi
+      echo "[edgenode_mon] ERROR: failed to bind 127.0.0.1:18081" >&2
+      exit 1
+    fi
+    echo "[edgenode_mon] started pid=$_pid bind=127.0.0.1:18081"
     ;;
   stop)
-    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$PIDF"
-    echo "[edgenode_mon] stopped"
+    en_stop_managed "$PIDF" "$METAF" "$CGI" "telemetry" "edgenode_mon"
     ;;
-  status|*)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+  status)
+    if en_verify_managed "$PIDF" "$METAF" "$CGI" && en_pid_owns_socket "$(cat "$PIDF")" 18081 "127.0.0.1" 0; then
       echo "[edgenode_mon] running pid=$(cat "$PIDF") bind=127.0.0.1:18081"
     else
       echo "[edgenode_mon] stopped"
     fi
+    ;;
+  *)
+    echo "Usage: edgenode_mon_ctl {start|stop|status}" >&2
+    exit 64
     ;;
 esac

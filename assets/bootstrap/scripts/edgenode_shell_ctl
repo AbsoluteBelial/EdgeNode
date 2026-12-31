@@ -1,17 +1,54 @@
 #!/system/bin/sh
-# EdgeNode Non-Root Shizuku/ADB Shell Runtime Controller (uid=2000)
-BASE=/data/local/tmp/edgenode
-BB="$BASE/bin/busybox"
+# EdgeNode Non-Root Shizuku/ADB Shell Runtime Controller (uid=2000, strict PID + socket ownership / explicit degradation)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/local/tmp/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+  WS="${EDGENODE_WS:-$BASE/ws}"
+else
+  BASE=/data/local/tmp/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+  WS=/sdcard/Workstation
+fi
+. "$BASE/bin/edgenode_lib.sh"
+
 RUN="$BASE/run"
 LOG="$BASE/log"
 STBIN="$BASE/bin/syncthing"
 STHOME="$BASE/syncthing"
 STLOG="$LOG/syncthing.log"
+STPID="$RUN/syncthing.pid"
+STMETA="$RUN/syncthing.meta"
 FSPID="$RUN/fileshare.pid"
+FSMETA="$RUN/fileshare.meta"
 MONPID="$RUN/mon.pid"
-CMD="${1:-status}"
+MONMETA="$RUN/mon.meta"
+CMD="${1:-}"
 
-mkdir -p "$RUN" "$LOG" "$STHOME" /sdcard/Workstation/shared /sdcard/Workstation/obsidian_mirror /sdcard/Workstation/media/in /sdcard/Workstation/media/out /sdcard/Workstation/models 2>/dev/null || true
+mkdir -p "$RUN" "$LOG" "$STHOME" "$WS/shared" "$WS/obsidian_mirror" "$WS/media/in" "$WS/media/out" "$WS/models" 2>/dev/null || true
+
+shell_verify_socket() {
+  _pid="$1"; _port="$2"; _bind="$3"; _child="${4:-0}"; _cmatch="${5:-}"
+  en_pid_owns_socket "$_pid" "$_port" "$_bind" "$_child" "$_cmatch"
+  _src=$?
+  if [ "$_src" -eq 0 ]; then
+    return 0
+  elif [ "$_src" -eq 2 ]; then
+    # Explicit degradation on non-root Android SELinux where /proc/net/tcp* or fd is restricted
+    if en_port_any_listener "$_port" "$_bind"; then
+      echo "[edgenode_shell] WARN: socket inode verification degraded (proc restricted); falling back to verified PID + listener" >&2
+      return 0
+    fi
+    return 1
+  fi
+  return 1
+}
 
 disable_phantom_killer() {
   /system/bin/device_config set_sync_disabled_for_tests persistent 2>/dev/null || true
@@ -21,73 +58,135 @@ disable_phantom_killer() {
 }
 
 start_mon() {
-  if [ -f "$MONPID" ] && kill -0 "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null; then
+  if en_verify_managed "$MONPID" "$MONMETA" "$BASE/bin/edgenode_shell_cgi" && shell_verify_socket "$(cat "$MONPID")" 18081 "127.0.0.1" 0; then
     echo "[edgenode_shell] telemetry already running (pid=$(cat "$MONPID"))"
     return 0
   fi
-  if ss -tln 2>/dev/null | grep -q '127\.0\.0\.1:18081'; then
-    echo "[edgenode_shell] 127.0.0.1:18081 already bound"
-    return 0
+  if en_port_any_listener 18081 "127.0.0.1"; then
+    echo "[edgenode_shell] ERROR: 127.0.0.1:18081 occupied by unmanaged process" >&2
+    return 1
   fi
-  cat > "$BASE/bin/edgenode_shell_cgi" <<'EOF'
+  cat > "$BASE/bin/edgenode_shell_cgi" <<EOF
 #!/system/bin/sh
 read -r req_line
 while IFS= read -r hdr; do
-  hdr=$(printf '%s' "$hdr" | tr -d '\r')
-  [ -z "$hdr" ] && break
+  hdr=\$(printf '%s' "\$hdr" | tr -d '\r')
+  [ -z "\$hdr" ] && break
 done
-body=$(/data/local/tmp/edgenode/bin/edgenode_shell_probe)
-len=$(printf '%s' "$body" | wc -c)
-printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$len" "$body"
+body=\$("$BASE/bin/edgenode_shell_probe")
+len=\$(printf '%s' "\$body" | wc -c)
+printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "\$len" "\$body"
 EOF
   chmod 755 "$BASE/bin/edgenode_shell_cgi"
   nohup "$BB" tcpsvd -c 8 127.0.0.1 18081 "$BASE/bin/edgenode_shell_cgi" </dev/null >/dev/null 2>&1 &
-  echo $! > "$MONPID"
-  sleep 1
-  echo "[edgenode_shell] telemetry started pid=$(cat "$MONPID") bind=127.0.0.1:18081"
+  _pid=$!
+  _ok=0
+  _tries=15
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid" && shell_verify_socket "$_pid" 18081 "127.0.0.1" 0; then
+      _ok=1
+      break
+    fi
+    en_pid_alive "$_pid" || break
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 150000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" != "1" ] || ! en_write_managed "$MONPID" "$MONMETA" "$_pid" "$BASE/bin/edgenode_shell_cgi"; then
+    if en_pid_alive "$_pid"; then
+      _fc=$(en_read_cmdline "$_pid" || true)
+      case "$_fc" in *"$BASE/bin/edgenode_shell_cgi"*) en_signal_pid TERM "$_pid" || true ;; esac
+    fi
+    echo "[edgenode_shell] ERROR: telemetry failed to bind 127.0.0.1:18081" >&2
+    return 1
+  fi
+  echo "[edgenode_shell] telemetry started pid=$_pid bind=127.0.0.1:18081"
 }
 
 stop_mon() {
-  [ -f "$MONPID" ] && kill "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null || true
-  rm -f "$MONPID"
-  echo "[edgenode_shell] telemetry stopped"
+  en_stop_managed "$MONPID" "$MONMETA" "$BASE/bin/edgenode_shell_cgi" "telemetry" "edgenode_shell"
 }
 
 start_syncthing() {
-  if pgrep -x syncthing >/dev/null 2>&1; then
+  if en_verify_managed "$STPID" "$STMETA" "--home=$STHOME" && shell_verify_socket "$(cat "$STPID")" 8384 "127.0.0.1" 1 "$STHOME"; then
     echo "[edgenode_shell] syncthing already running (127.0.0.1:8384)"
     return 0
   fi
-  [ -x "$STBIN" ] || { echo "[edgenode_shell] syncthing not installed" >&2; return 1; }
+  if en_port_any_listener 8384 "127.0.0.1"; then
+    echo "[edgenode_shell] ERROR: 127.0.0.1:8384 occupied by unmanaged process" >&2
+    return 1
+  fi
+  [ -x "$STBIN" ] || { echo "[edgenode_shell] syncthing binary not installed" >&2; return 1; }
   nohup "$STBIN" serve --home="$STHOME" --gui-address=127.0.0.1:8384 --no-browser --no-restart >>"$STLOG" 2>&1 </dev/null &
-  sleep 2
+  _pid=$!
+  _ok=0
+  _tries=25
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid" && shell_verify_socket "$_pid" 8384 "127.0.0.1" 1 "$STHOME"; then
+      _ok=1
+      break
+    fi
+    en_pid_alive "$_pid" || break
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 200000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" != "1" ] || ! en_write_managed "$STPID" "$STMETA" "$_pid" "--home=$STHOME"; then
+    if en_pid_alive "$_pid"; then
+      _fc=$(en_read_cmdline "$_pid" || true)
+      case "$_fc" in *"--home=$STHOME"*) en_signal_pid TERM "$_pid" || true ;; esac
+    fi
+    echo "[edgenode_shell] ERROR: syncthing failed to bind 127.0.0.1:8384" >&2
+    return 1
+  fi
   "$STBIN" device-id --home="$STHOME" 2>/dev/null > "$RUN/syncthing_id.cache" || true
-  pgrep -x syncthing >/dev/null 2>&1 && echo "[edgenode_shell] syncthing started (127.0.0.1:8384)" || { echo "[edgenode_shell] syncthing failed" >&2; return 1; }
+  chmod 600 "$RUN/syncthing_id.cache" 2>/dev/null || true
+  echo "[edgenode_shell] syncthing started (127.0.0.1:8384)"
 }
 
 stop_syncthing() {
-  pkill -x syncthing 2>/dev/null || true
-  echo "[edgenode_shell] syncthing stopped"
+  en_stop_managed "$STPID" "$STMETA" "--home=$STHOME" "syncthing" "edgenode_shell"
 }
 
 start_fileshare() {
   TSIP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')
-  BIND="${TSIP:-127.0.0.1}"
-  if [ -f "$FSPID" ] && kill -0 "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null; then
-    echo "[edgenode_shell] fileshare already running (http://$BIND:8088)"
+  [ -n "$TSIP" ] || { echo "[edgenode_shell] ERROR: Tailscale offline" >&2; return 1; }
+  BIND="$TSIP"
+  if en_verify_managed "$FSPID" "$FSMETA" "$WS/shared" && shell_verify_socket "$(cat "$FSPID")" 8088 "$BIND" 0; then
+    echo "[edgenode_shell] fileshare already running (:8088)"
     return 0
   fi
-  "$BB" httpd -p "$BIND:8088" -h /sdcard/Workstation/shared
-  pid=$(pgrep -f "httpd -p $BIND:8088" | head -n 1)
-  [ -n "$pid" ] && echo "$pid" > "$FSPID"
-  echo "[edgenode_shell] fileshare started (http://$BIND:8088 -> /sdcard/Workstation/shared)"
+  if en_port_any_listener 8088 any; then
+    echo "[edgenode_shell] ERROR: port 8088 occupied by unmanaged process" >&2
+    return 1
+  fi
+  nohup "$BB" httpd -f -p "$BIND:8088" -h "$WS/shared" </dev/null >/dev/null 2>&1 &
+  _pid=$!
+  _ok=0
+  _tries=15
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid" && shell_verify_socket "$_pid" 8088 "$BIND" 0; then
+      _ok=1
+      break
+    fi
+    en_pid_alive "$_pid" || break
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 150000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" != "1" ] || ! en_write_managed "$FSPID" "$FSMETA" "$_pid" "$WS/shared"; then
+    if en_pid_alive "$_pid"; then
+      _fc=$(en_read_cmdline "$_pid" || true)
+      case "$_fc" in *"$WS/shared"*) en_signal_pid TERM "$_pid" || true ;; esac
+    fi
+    echo "[edgenode_shell] ERROR: fileshare failed to bind :8088" >&2
+    return 1
+  fi
+  echo "[edgenode_shell] fileshare started (:8088 -> $WS/shared)"
 }
 
 stop_fileshare() {
-  [ -f "$FSPID" ] && kill "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null || true
-  pkill -f "httpd -p .*:8088" 2>/dev/null || true
-  rm -f "$FSPID"
-  echo "[edgenode_shell] fileshare stopped"
+  en_stop_managed "$FSPID" "$FSMETA" "$WS/shared" "fileshare" "edgenode_shell"
 }
 
 case "$CMD" in
@@ -105,17 +204,37 @@ case "$CMD" in
   fileshare-stop) stop_fileshare ;;
   guard-start) "$BASE/bin/edgenode_soft_guard" start ;;
   guard-stop) "$BASE/bin/edgenode_soft_guard" stop ;;
-  sshd-start|sshd-stop) echo "[edgenode_shell] launch Termux and run sshd (port 8022) in non-root mode" ;;
+  sshd-start|sshd-stop)
+    echo "[edgenode_shell] ERROR: sshd is not managed in non-root mode; run sshd in Termux (port 8022)" >&2
+    exit 1
+    ;;
   powersave) /system/bin/settings put global low_power 1 2>/dev/null; echo "[edgenode_shell] Android low_power=1" ;;
   daily|unlock) /system/bin/settings put global low_power 0 2>/dev/null; echo "[edgenode_shell] Android low_power=0" ;;
   workstation|lock) /system/bin/cmd power set-fixed-performance-mode-enabled true 2>/dev/null || true; echo "[edgenode_shell] fixed-performance hint sent" ;;
-  status|*)
+  status)
     echo "=== EDGENODE SHIZUKU/ADB RUNTIME (uid=$(id -u)) ==="
+    _ts_state=$(ip -4 addr show tailscale0 2>/dev/null | grep -q 'inet ' && echo up || echo down)
     echo "phantom_max=$(/system/bin/device_config get activity_manager max_phantom_processes 2>/dev/null)"
-    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
-    [ -f "$MONPID" ] && kill -0 "$(cat "$MONPID" 2>/dev/null)" 2>/dev/null && echo "telemetry: running (:18081)" || echo "telemetry: stopped"
+    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$_ts_state"
+    if en_verify_managed "$MONPID" "$MONMETA" "$BASE/bin/edgenode_shell_cgi" && shell_verify_socket "$(cat "$MONPID")" 18081 "127.0.0.1" 0; then
+      echo "telemetry: running (:18081)"
+    else
+      echo "telemetry: stopped"
+    fi
     "$BASE/bin/edgenode_soft_guard" status
-    pgrep -x syncthing >/dev/null 2>&1 && echo "syncthing: running" || echo "syncthing: stopped"
-    pgrep -f "httpd -p .*:8088" >/dev/null 2>&1 && echo "fileshare: running (:8088)" || echo "fileshare: stopped"
+    if en_verify_managed "$STPID" "$STMETA" "--home=$STHOME" && shell_verify_socket "$(cat "$STPID")" 8384 "127.0.0.1" 1 "$STHOME"; then
+      echo "syncthing: running"
+    else
+      echo "syncthing: stopped"
+    fi
+    if en_verify_managed "$FSPID" "$FSMETA" "$WS/shared" && shell_verify_socket "$(cat "$FSPID")" 8088 any 0; then
+      echo "fileshare: running (:8088)"
+    else
+      echo "fileshare: stopped"
+    fi
+    ;;
+  *)
+    echo "Usage: edgenode_shell_ctl {status|fix-phantom|usb-charge|mon-start|mon-stop|syncthing-start|syncthing-stop|fileshare-start|fileshare-stop|guard-start|guard-stop|powersave|daily|workstation}" >&2
+    exit 64
     ;;
 esac

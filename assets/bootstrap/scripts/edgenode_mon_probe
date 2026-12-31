@@ -1,49 +1,83 @@
 #!/system/bin/sh
-# EdgeNode Universal Loopback Telemetry Probe (compatible with EdgeNode TelemetryParser)
-BASE=/data/adb/edgenode
-BB="$BASE/bin/busybox"
+# EdgeNode Universal Loopback Telemetry Probe (privacy-safe, strict PID/socket/ns verified)
+_is_prod=0
+case "$0" in
+  /data/adb/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+  WS="${EDGENODE_WS:-$BASE/ws}"
+else
+  BASE=/data/adb/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+  WS=/sdcard/Workstation
+fi
+. "$BASE/bin/edgenode_lib.sh"
 [ -f "$BASE/etc/hardware.env" ] && . "$BASE/etc/hardware.env"
 
-echo "SERIAL=$(getprop ro.serialno)"
-echo "MODEL=$(getprop ro.product.model)"
-echo "ANDROID=$(getprop ro.build.version.release)"
-echo "UPTIME=$(cut -d' ' -f1 /proc/uptime)"
+probe_svc_pid() {
+  _pf="$1"; _mf="$2"; _match="$3"; _port="$4"; _bind="$5"; _child="${6:-0}"; _cmatch="${7:-}"; _rf="${8:-}"
+  en_verify_managed "$_pf" "$_mf" "$_match" "$_rf" || { echo ""; return 0; }
+  _p=$(cat "$_pf")
+  if [ -n "$_port" ]; then
+    en_pid_owns_socket "$_p" "$_port" "$_bind" "$_child" "$_cmatch" || { echo ""; return 0; }
+  fi
+  echo "$_p"
+}
+
+echo "STACK=EDGENODE"
+echo "ANDROID=$(getprop ro.build.version.release 2>/dev/null)"
+echo "UPTIME=$(cut -d' ' -f1 "$PROC_DIR/uptime" 2>/dev/null || echo 0)"
 echo "USB_FUNC=$(/system/bin/svc usb getFunctions 2>/dev/null)"
-echo "NCM0=$(ip -4 addr show ncm0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
-echo "TS_IP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
-echo "D_SSHD=$(pgrep -f 'sshd -p 8022|bin/sshd' | head -n1)"
-echo "D_SYNCTHING=$(pgrep -x syncthing | head -n1)"
-echo "D_FILESHARE=$(pgrep -f 'httpd -p .*:8088|http.server 8088' | head -n1)"
-echo "D_AUTO=$(cat "$BASE/run/auto.pid" 2>/dev/null | while read p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"; done)"
-echo "D_GUARD=$(cat "$BASE/run/guard.pid" 2>/dev/null | while read p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"; done)"
-echo "ST_ID=$(cat "$BASE/run/syncthing_id.cache" 2>/dev/null)"
+ip -4 addr show ncm0 2>/dev/null | grep -q 'inet ' && echo "NCM0_UP=1" || echo "NCM0_UP=0"
+ip -4 addr show tailscale0 2>/dev/null | grep -q 'inet ' && echo "TS_UP=1" || echo "TS_UP=0"
+echo "D_SSHD=$(probe_svc_pid "$BASE/run/sshd.pid" "$BASE/run/sshd.meta" "/usr/sbin/sshd" 8022 any 0 "" "$BASE/debian/rootfs")"
+echo "D_SYNCTHING=$(probe_svc_pid "$BASE/run/syncthing.pid" "$BASE/run/syncthing.meta" "--home=$BASE/syncthing" 8384 127.0.0.1 1 "$BASE/syncthing")"
+echo "D_FILESHARE=$(probe_svc_pid "$BASE/run/fileshare.pid" "$BASE/run/fileshare.meta" "$WS/shared" 8088 any 0)"
+echo "D_AUTO=$(probe_svc_pid "$BASE/run/auto.pid" "$BASE/run/auto.meta" "edgenode_auto" "" "")"
+echo "D_GUARD=$(probe_svc_pid "$BASE/run/guard.pid" "$BASE/run/guard.meta" "edgenode_guard" "" "")"
 echo "PERF_MODE=$(cat "$BASE/log/perf.mode" 2>/dev/null || echo daily)"
 echo "PERF_LOCK=$(cat "$BASE/run/perf.lock" 2>/dev/null)"
 echo "PERF_LEASES=$(ls -1 "$BASE/run/leases" 2>/dev/null | tr '\n' ',' | "$BB" sed 's/,$//')"
 echo "THROTTLED=$([ -f "$BASE/run/throttled" ] && echo 1 || echo 0)"
-echo "P0_MAX=$([ -n "$LITTLE_POLICY" ] && cat "$LITTLE_POLICY/scaling_max_freq" 2>/dev/null)"
-echo "P2_MAX=$([ -n "$MID_POLICY" ] && cat "$MID_POLICY/scaling_max_freq" 2>/dev/null)"
-echo "P5_MAX=$([ -n "$MID_POLICY" ] && cat "$MID_POLICY/scaling_max_freq" 2>/dev/null)"
-echo "P7_MAX=$([ -n "$PRIME_POLICY" ] && cat "$PRIME_POLICY/scaling_max_freq" 2>/dev/null)"
-echo "GPU_MIN=$([ -n "$GPU_DIR" ] && cat "$GPU_DIR/min_freq" 2>/dev/null)"
-echo "GPU_MAX=$([ -n "$GPU_DIR" ] && cat "$GPU_DIR/max_freq" 2>/dev/null)"
-echo "GPU_CUR=$([ -n "$GPU_DIR" ] && cat "$GPU_DIR/cur_freq" 2>/dev/null)"
+for policy in /sys/devices/system/cpu/cpufreq/policy*; do
+  [ -d "$policy" ] || continue
+  id=${policy##*policy}
+  echo "P${id}_MAX=$(cat "$policy/scaling_max_freq" 2>/dev/null)"
+  echo "P${id}_CUR=$(cat "$policy/scaling_cur_freq" 2>/dev/null)"
+done
+if [ ! -d /sys/devices/system/cpu/cpufreq/policy7 ] && [ -n "${PRIME_POLICY:-}" ]; then
+  echo "P7_MAX=$(cat "$PRIME_POLICY/scaling_max_freq" 2>/dev/null)"
+fi
+echo "GPU_MIN=$([ -n "${GPU_DIR:-}" ] && cat "$GPU_DIR/min_freq" 2>/dev/null)"
+echo "GPU_MAX=$([ -n "${GPU_DIR:-}" ] && cat "$GPU_DIR/max_freq" 2>/dev/null)"
+echo "GPU_CUR=$([ -n "${GPU_DIR:-}" ] && cat "$GPU_DIR/cur_freq" 2>/dev/null)"
 echo "UCLAMP_MIN=$(cat /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || echo 0)"
 echo "LAT_SENS=$(cat /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || echo 0)"
 echo "WALT_BOOST=$(cat /proc/sys/walt/sched_boost 2>/dev/null || echo 0)"
-echo "BATT_TEMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)"
-echo "BATT_CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)"
-echo "BATT_STAT=$(cat /sys/class/power_supply/battery/status 2>/dev/null)"
-SHELL_RAW=$(cat "${SHELL_ZONE:-/sys/class/power_supply/battery/temp}" 2>/dev/null || echo 0)
+echo "BATT_TEMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null || echo 0)"
+echo "BATT_CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 0)"
+echo "BATT_STAT=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo Unknown)"
+SHELL_RAW=0
+if [ -n "${SHELL_ZONE:-}" ] && [ -r "$SHELL_ZONE" ]; then
+  SHELL_RAW=$(cat "$SHELL_ZONE" 2>/dev/null || echo 0)
+elif [ -r /sys/class/power_supply/battery/temp ]; then
+  SHELL_RAW=$(cat /sys/class/power_supply/battery/temp 2>/dev/null || echo 0)
+fi
+case "$SHELL_RAW" in ''|*[!0-9-]*) SHELL_RAW=0 ;; esac
 if [ "$SHELL_RAW" -gt 0 ] && [ "$SHELL_RAW" -lt 1000 ]; then SHELL_RAW=$((SHELL_RAW * 100)); fi
 echo "SHELL_TEMP=$SHELL_RAW"
-echo "DEB_VER=$(cat "$BASE/debian/rootfs/etc/debian_version" 2>/dev/null)"
-echo "DEB_MOUNTED=$("$BB" mountpoint -q "$BASE/debian/rootfs/proc" 2>/dev/null && echo 1 || echo 0)"
-echo "DEB_SHM=$("$BB" mountpoint -q "$BASE/debian/rootfs/dev/shm" 2>/dev/null && echo 1 || echo 0)"
+echo "DEB_VER=$(cat "$BASE/debian/rootfs/etc/debian_version" 2>/dev/null || echo 'not installed')"
+echo "DEB_MOUNTED=0"
+echo "DEB_SHM=0"
 echo "VDISP_ACTIVE=$(dumpsys display 2>/dev/null | grep -q 'uniqueId="virtual:com.android.shell,2000,scrcpy' && echo 1 || echo 0)"
 echo "FFMPEG_ACTIVE=$(pgrep -x ffmpeg >/dev/null 2>&1 && echo 1 || echo 0)"
-echo "MEM_INFO=$("$BB" awk '/MemTotal:|MemAvailable:|SwapTotal:|SwapFree:/{gsub(/:/,"",$1); printf "%s=%s ",$1,$2}' /proc/meminfo)"
-echo "UFS_INFO=$(df -h /data | "$BB" awk 'NR==2{printf "%s %s %s %s",$2,$3,$4,$5}')"
-echo "OBS_FILES=$(find /sdcard/Workstation/obsidian_mirror -type f 2>/dev/null | wc -l)"
-echo "MEDIA_IN=$(ls -1 /sdcard/Workstation/media/in 2>/dev/null | wc -l)"
-echo "MEDIA_OUT=$(ls -1 /sdcard/Workstation/media/out 2>/dev/null | wc -l)"
+echo "MEM_INFO=$("$BB" awk '/MemTotal:|MemAvailable:|SwapTotal:|SwapFree:/{gsub(/:/,"",$1); printf "%s=%s ",$1,$2}' "$PROC_DIR/meminfo" 2>/dev/null)"
+echo "UFS_INFO=$(df -h /data 2>/dev/null | "$BB" awk 'NR==2{printf "%s %s %s %s",$2,$3,$4,$5}')"
+[ -d "$WS/obsidian_mirror" ] && echo VAULT_READY=1 || echo VAULT_READY=0
+echo "OBS_FILES=$(find "$WS/obsidian_mirror" -type f -iname '*.md' 2>/dev/null | wc -l)"
+echo "MEDIA_IN=$(ls -1 "$WS/media/in" 2>/dev/null | wc -l)"
+echo "MEDIA_OUT=$(ls -1 "$WS/media/out" 2>/dev/null | wc -l)"

@@ -2,6 +2,7 @@ param(
     [switch]$TestOnly,
     [switch]$Install,
     [switch]$Launch,
+    [switch]$RequireExistingKeystore,
     [string]$JdkHome = '',
     [string]$SdkHome = '',
     [string]$BuildToolsVer = '36.0.0',
@@ -137,6 +138,9 @@ try {
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed ($LASTEXITCODE)" }
 
 if (-not (Test-Path $KEYSTORE)) {
+    if ($RequireExistingKeystore) {
+        throw "Required existing signing keystore missing: $KEYSTORE (refusing to generate replacement key)"
+    }
     & $KEYTOOL -genkeypair -v -keystore $KEYSTORE -storepass $KS_PASS -keypass $KS_PASS -alias $KS_ALIAS -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=EdgeNode,O=OpenSource,C=US" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "keytool failed ($LASTEXITCODE)" }
 }

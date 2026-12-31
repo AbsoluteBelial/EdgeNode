@@ -1,7 +1,23 @@
 #!/system/bin/sh
-# EdgeNode Universal Adaptive Profile Engine (30s loop, refcounted leases + manual lock)
-BASE=/data/adb/edgenode
+# EdgeNode Universal Adaptive Profile Engine (30s loop, strict managed PID verified)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/adb/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+else
+  BASE=/data/adb/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+fi
+. "$BASE/bin/edgenode_lib.sh"
+
 PIDF="$BASE/run/auto.pid"
+METAF="$BASE/run/auto.meta"
 LOGF="$BASE/log/auto.log"
 LOCKF="$BASE/run/perf.lock"
 LEASED="$BASE/run/leases"
@@ -9,7 +25,7 @@ MODEF="$BASE/log/perf.mode"
 mkdir -p "$BASE/run" "$LEASED" "$BASE/log" 2>/dev/null || true
 
 loop_daemon() {
-  echo $$ > "$PIDF"
+  en_write_managed "$PIDF" "$METAF" "$$" "edgenode_auto" || exit 1
   echo "$(date '+%m-%d %H:%M:%S') edgenode_auto started (pid=$$)" >> "$LOGF"
   while true; do
     cur=$(cat "$MODEF" 2>/dev/null || echo daily)
@@ -38,27 +54,30 @@ loop_daemon() {
   done
 }
 
-case "${1:-status}" in
+case "${1:-}" in
   start)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_auto"; then
       echo "[edgenode_auto] already running (pid=$(cat "$PIDF"))"
       exit 0
     fi
     nohup sh "$0" _daemon </dev/null >/dev/null 2>&1 &
     sleep 1
-    echo "[edgenode_auto] started (pid=$(cat "$PIDF" 2>/dev/null))"
+    en_verify_managed "$PIDF" "$METAF" "edgenode_auto" || { echo "[edgenode_auto] ERROR: failed to start" >&2; exit 1; }
+    echo "[edgenode_auto] started (pid=$(cat "$PIDF"))"
     ;;
   stop)
-    [ -f "$PIDF" ] && kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$PIDF"
-    echo "[edgenode_auto] stopped"
+    en_stop_managed "$PIDF" "$METAF" "edgenode_auto" "auto" "edgenode_auto" || exit 1
     ;;
   _daemon) loop_daemon ;;
-  status|*)
-    if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+  status)
+    if en_verify_managed "$PIDF" "$METAF" "edgenode_auto"; then
       echo "[edgenode_auto] running (pid=$(cat "$PIDF"), mode=$(cat "$MODEF" 2>/dev/null || echo daily), lock=$(cat "$LOCKF" 2>/dev/null || echo none))"
     else
       echo "[edgenode_auto] stopped"
     fi
+    ;;
+  *)
+    echo "Usage: edgenode_auto {start|stop|status}" >&2
+    exit 64
     ;;
 esac

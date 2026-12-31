@@ -6,15 +6,13 @@ import java.time.format.DateTimeFormatter;
 
 public final class I18n {
     public enum Lang {
-        ZH("zh", "中文"),
-        EN("en", "EN");
+        ZH("zh"),
+        EN("en");
 
         public final String code;
-        public final String shortLabel;
 
-        Lang(String code, String shortLabel) {
+        Lang(String code) {
             this.code = code;
-            this.shortLabel = shortLabel;
         }
 
         public static Lang fromCode(String code) {

@@ -1,6 +1,9 @@
 package com.op12.workstation.data;
 
+import com.op12.workstation.domain.BootstrapPlan;
+import com.op12.workstation.domain.ServiceActionPolicy;
 import com.op12.workstation.model.TelemetrySnapshot;
+import com.op12.workstation.model.DeviceMetrics;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -10,8 +13,76 @@ import java.util.Map;
 public final class TelemetryParser {
     private TelemetryParser() {}
 
+    /**
+     * Pure-Java sanitizer for telemetry payloads arriving over unauthenticated loopback.
+     * Strips untrusted identity fields (MODEL, SERIAL, TS_IP, ST_ID, NCM0 raw IP), converts legacy
+     * TS_IP/NCM0 presence to boolean connectivity flags, and re-injects verified private identity
+     * only when privileged authorization and stack match are confirmed.
+     */
+    public static String sanitizeTelemetryPayload(
+            String raw, boolean privilegedAuthorized, String privSyncId, String privTsIp) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(raw.length() + 64);
+        boolean sawTsUp = false;
+        boolean legacyTsPresent = false;
+        boolean sawNcmUp = false;
+        boolean legacyNcmPresent = false;
+        for (String line : raw.split("\\r?\\n")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String k = line.substring(0, eq).trim();
+            String v = line.substring(eq + 1).trim();
+            switch (k) {
+                case "MODEL", "SERIAL", "ST_ID" -> {
+                    // Never accept raw hardware identity or node ID from loopback payload.
+                }
+                case "TS_IP" -> {
+                    if (!ServiceActionPolicy.normalizeIpv4(v).isEmpty()) {
+                        legacyTsPresent = true;
+                    }
+                }
+                case "TS_UP" -> {
+                    sawTsUp = true;
+                    out.append("TS_UP=").append("1".equals(v) ? "1" : "0").append('\n');
+                }
+                case "NCM0" -> {
+                    if (!v.isEmpty()) {
+                        legacyNcmPresent = true;
+                    }
+                }
+                case "NCM0_UP" -> {
+                    sawNcmUp = true;
+                    out.append("NCM0_UP=").append("1".equals(v) ? "1" : "0").append('\n');
+                }
+                default -> out.append(line).append('\n');
+            }
+        }
+        if (!sawTsUp && legacyTsPresent) {
+            out.append("TS_UP=1\n");
+        }
+        if (!sawNcmUp && legacyNcmPresent) {
+            out.append("NCM0_UP=1\n");
+        }
+        if (privilegedAuthorized) {
+            String safeId = privSyncId == null ? "" : privSyncId.trim();
+            if (safeId.matches("[A-Z2-7]{7}(-[A-Z2-7]{7}){7}")) {
+                out.append("ST_ID=").append(safeId).append('\n');
+            }
+            String safeIp = ServiceActionPolicy.normalizeIpv4(privTsIp);
+            if (!safeIp.isEmpty()) {
+                out.append("TS_IP=").append(safeIp).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
     public static TelemetrySnapshot parse(String rawPayload, String transport, long timestampMs) {
         Map<String, String> kv = parseKeyValues(rawPayload);
+        DeviceMetrics metrics = new DeviceMetrics(kv);
         Map<String, Long> mem = parseMemInfo(kv.get("MEM_INFO"));
         String[] ufs = splitTokens(kv.get("UFS_INFO"));
 
@@ -22,28 +93,34 @@ public final class TelemetryParser {
 
         String usbFunc = kv.getOrDefault("USB_FUNC", "");
         String ncm0 = kv.getOrDefault("NCM0", "");
-        boolean usbClean = usbFunc.isEmpty() && ncm0.isEmpty();
+        String ncm0Up = kv.getOrDefault("NCM0_UP", "");
+        // Support both new NCM0_UP=0|1 and legacy NCM0=<ip> without retaining raw interface IPs.
+        boolean hasNcm0 = "1".equals(ncm0Up) || !ncm0.isEmpty();
+        boolean usbClean = (usbFunc.isEmpty() || "none".equals(usbFunc)) && !hasNcm0;
 
         String perfMode = kv.getOrDefault("PERF_MODE", "");
         if (perfMode.isEmpty()) {
             perfMode = "daily";
         }
+        String tsIp = normalizeTailscaleIp(kv.get("TS_IP"));
+        boolean tsConnected = "1".equals(kv.get("TS_UP")) || !tsIp.isEmpty();
 
         return new TelemetrySnapshot(
                 timestampMs,
                 transport,
-                kv.getOrDefault("SERIAL", "unknown"),
-                kv.getOrDefault("MODEL", "OnePlus 12"),
-                kv.getOrDefault("ANDROID", "16"),
+                "",
+                "EdgeNode",
+                kv.getOrDefault("ANDROID", ""),
                 (long) parseDoubleSafe(kv.get("UPTIME"), 0.0),
                 usbFunc,
                 usbClean,
-                kv.getOrDefault("TS_IP", ""),
-                !kv.getOrDefault("D_SSHD", "").isEmpty(),
-                !kv.getOrDefault("D_SYNCTHING", "").isEmpty(),
-                !kv.getOrDefault("D_FILESHARE", "").isEmpty(),
-                !kv.getOrDefault("D_AUTO", "").isEmpty(),
-                !kv.getOrDefault("D_GUARD", "").isEmpty(),
+                tsIp,
+                tsConnected,
+                metrics.servicesFresh && hasPositivePid(kv.get("D_SSHD")) && (!metrics.v2 || "1".equals(kv.get("SSH_READY"))),
+                metrics.servicesFresh && hasPositivePid(kv.get("D_SYNCTHING")) && (!metrics.v2 || "1".equals(kv.get("SYNC_READY"))),
+                metrics.servicesFresh && hasPositivePid(kv.get("D_FILESHARE")),
+                hasPositivePid(kv.get("D_AUTO")),
+                hasPositivePid(kv.get("D_GUARD")),
                 kv.getOrDefault("ST_ID", ""),
                 perfMode,
                 kv.getOrDefault("PERF_LOCK", ""),
@@ -78,8 +155,48 @@ public final class TelemetryParser {
                 ufs.length > 3 ? parsePctSafe(ufs[3]) : 0,
                 parseIntSafe(kv.get("OBS_FILES"), 0),
                 parseIntSafe(kv.get("MEDIA_IN"), 0),
-                parseIntSafe(kv.get("MEDIA_OUT"), 0)
+                parseIntSafe(kv.get("MEDIA_OUT"), 0),
+                metrics,
+                parseStackMode(kv.get("STACK"))
         );
+    }
+
+    private static boolean hasPositivePid(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.matches("[1-9][0-9]*")) {
+            return false;
+        }
+        try {
+            return Long.parseLong(trimmed) > 0L;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    private static String normalizeTailscaleIp(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || "\u2014".equals(trimmed) || "-".equals(trimmed)) {
+            return "";
+        }
+        return trimmed;
+    }
+
+    private static BootstrapPlan.StackMode parseStackMode(String raw) {
+        if (raw == null) {
+            return BootstrapPlan.StackMode.NONE;
+        }
+        return switch (raw.trim()) {
+            case "LEGACY_OP12" -> BootstrapPlan.StackMode.LEGACY_OP12;
+            case "EDGENODE" -> BootstrapPlan.StackMode.EDGENODE;
+            case "SHIZUKU_SHELL" -> BootstrapPlan.StackMode.SHIZUKU_SHELL;
+            default -> BootstrapPlan.StackMode.NONE;
+        };
     }
 
     private static Map<String, String> parseKeyValues(String raw) {

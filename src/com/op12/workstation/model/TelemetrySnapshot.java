@@ -1,10 +1,12 @@
 package com.op12.workstation.model;
 
+import com.op12.workstation.domain.BootstrapPlan;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 public final class TelemetrySnapshot {
+    public final DeviceMetrics metrics;
+    public final BootstrapPlan.StackMode reportedStack;
     public final long timestampMs;
     public final String transport;
     public final String serial;
@@ -14,6 +16,7 @@ public final class TelemetrySnapshot {
     public final String usbFunction;
     public final boolean usbClean;
     public final String tailscaleIp;
+    public final boolean tailscaleConnected;
 
     public final boolean sshdRunning;
     public final boolean syncthingRunning;
@@ -111,17 +114,198 @@ public final class TelemetrySnapshot {
             int ufsUsedPct,
             int obsidianFiles,
             int mediaInCount,
-            int mediaOutCount
+            int mediaOutCount,
+            DeviceMetrics metrics
     ) {
+        this(
+                timestampMs,
+                transport,
+                serial,
+                model,
+                androidVersion,
+                uptimeSec,
+                usbFunction,
+                usbClean,
+                tailscaleIp,
+                tailscaleIp != null && !tailscaleIp.trim().isEmpty(),
+                sshdRunning,
+                syncthingRunning,
+                fileshareRunning,
+                autoRunning,
+                guardRunning,
+                syncthingId,
+                perfMode,
+                perfLock,
+                activeLeases,
+                thermalThrottled,
+                p0MaxGhz,
+                p2MaxGhz,
+                p5MaxGhz,
+                p7MaxGhz,
+                gpuMinMhz,
+                gpuMaxMhz,
+                gpuCurMhz,
+                uclampMin,
+                latencySensitive,
+                waltBoost,
+                battTempC,
+                shellTempC,
+                batteryCap,
+                batteryStatus,
+                debianVersion,
+                debianMounted,
+                debianShmMounted,
+                virtualDisplayActive,
+                ffmpegActive,
+                ramTotalMb,
+                ramUsedMb,
+                swapTotalMb,
+                swapUsedMb,
+                ufsTotal,
+                ufsUsed,
+                ufsAvail,
+                ufsUsedPct,
+                obsidianFiles,
+                mediaInCount,
+                mediaOutCount,
+                metrics,
+                BootstrapPlan.StackMode.NONE
+        );
+    }
+
+    public TelemetrySnapshot(
+            long timestampMs,
+            String transport,
+            String serial,
+            String model,
+            String androidVersion,
+            long uptimeSec,
+            String usbFunction,
+            boolean usbClean,
+            String tailscaleIp,
+            boolean sshdRunning,
+            boolean syncthingRunning,
+            boolean fileshareRunning,
+            boolean autoRunning,
+            boolean guardRunning,
+            String syncthingId,
+            String perfMode,
+            String perfLock,
+            List<String> activeLeases,
+            boolean thermalThrottled,
+            double p0MaxGhz,
+            double p2MaxGhz,
+            double p5MaxGhz,
+            double p7MaxGhz,
+            int gpuMinMhz,
+            int gpuMaxMhz,
+            int gpuCurMhz,
+            String uclampMin,
+            boolean latencySensitive,
+            String waltBoost,
+            double battTempC,
+            double shellTempC,
+            int batteryCap,
+            String batteryStatus,
+            String debianVersion,
+            boolean debianMounted,
+            boolean debianShmMounted,
+            boolean virtualDisplayActive,
+            boolean ffmpegActive,
+            int ramTotalMb,
+            int ramUsedMb,
+            int swapTotalMb,
+            int swapUsedMb,
+            String ufsTotal,
+            String ufsUsed,
+            String ufsAvail,
+            int ufsUsedPct,
+            int obsidianFiles,
+            int mediaInCount,
+            int mediaOutCount,
+            DeviceMetrics metrics,
+            BootstrapPlan.StackMode reportedStack
+    ) {
+        this(
+                timestampMs, transport, serial, model, androidVersion, uptimeSec,
+                usbFunction, usbClean, tailscaleIp, tailscaleIp != null && !tailscaleIp.trim().isEmpty(),
+                sshdRunning, syncthingRunning, fileshareRunning, autoRunning, guardRunning,
+                syncthingId, perfMode, perfLock, activeLeases, thermalThrottled,
+                p0MaxGhz, p2MaxGhz, p5MaxGhz, p7MaxGhz, gpuMinMhz, gpuMaxMhz, gpuCurMhz,
+                uclampMin, latencySensitive, waltBoost, battTempC, shellTempC, batteryCap, batteryStatus,
+                debianVersion, debianMounted, debianShmMounted, virtualDisplayActive, ffmpegActive,
+                ramTotalMb, ramUsedMb, swapTotalMb, swapUsedMb, ufsTotal, ufsUsed, ufsAvail, ufsUsedPct,
+                obsidianFiles, mediaInCount, mediaOutCount, metrics, reportedStack
+        );
+    }
+
+    public TelemetrySnapshot(
+            long timestampMs,
+            String transport,
+            String serial,
+            String model,
+            String androidVersion,
+            long uptimeSec,
+            String usbFunction,
+            boolean usbClean,
+            String tailscaleIp,
+            boolean tailscaleConnected,
+            boolean sshdRunning,
+            boolean syncthingRunning,
+            boolean fileshareRunning,
+            boolean autoRunning,
+            boolean guardRunning,
+            String syncthingId,
+            String perfMode,
+            String perfLock,
+            List<String> activeLeases,
+            boolean thermalThrottled,
+            double p0MaxGhz,
+            double p2MaxGhz,
+            double p5MaxGhz,
+            double p7MaxGhz,
+            int gpuMinMhz,
+            int gpuMaxMhz,
+            int gpuCurMhz,
+            String uclampMin,
+            boolean latencySensitive,
+            String waltBoost,
+            double battTempC,
+            double shellTempC,
+            int batteryCap,
+            String batteryStatus,
+            String debianVersion,
+            boolean debianMounted,
+            boolean debianShmMounted,
+            boolean virtualDisplayActive,
+            boolean ffmpegActive,
+            int ramTotalMb,
+            int ramUsedMb,
+            int swapTotalMb,
+            int swapUsedMb,
+            String ufsTotal,
+            String ufsUsed,
+            String ufsAvail,
+            int ufsUsedPct,
+            int obsidianFiles,
+            int mediaInCount,
+            int mediaOutCount,
+            DeviceMetrics metrics,
+            BootstrapPlan.StackMode reportedStack
+    ) {
+        this.metrics = metrics;
+        this.reportedStack = reportedStack == null ? BootstrapPlan.StackMode.NONE : reportedStack;
         this.timestampMs = timestampMs;
         this.transport = nonNull(transport, "unknown");
-        this.serial = nonNull(serial, "unknown");
-        this.model = nonNull(model, "OnePlus 12");
-        this.androidVersion = nonNull(androidVersion, "16");
+        // Never retain raw device serial or OEM hardware model in snapshot memory.
+        this.serial = "";
+        this.model = "EdgeNode";
+        this.androidVersion = nonNull(androidVersion, "");
         this.uptimeSec = Math.max(0L, uptimeSec);
         this.usbFunction = nonNull(usbFunction, "");
         this.usbClean = usbClean;
         this.tailscaleIp = nonNull(tailscaleIp, "");
+        this.tailscaleConnected = tailscaleConnected || !this.tailscaleIp.isEmpty();
         this.sshdRunning = sshdRunning;
         this.syncthingRunning = syncthingRunning;
         this.fileshareRunning = fileshareRunning;
@@ -177,44 +361,11 @@ public final class TelemetrySnapshot {
         return (int) Math.round((ramUsedMb * 100.0) / ramTotalMb);
     }
 
-    public boolean isBypassActive() {
-        return "Not charging".equalsIgnoreCase(batteryStatus) && batteryCap >= 76;
+    public boolean isNotCharging() {
+        return "Not charging".equalsIgnoreCase(batteryStatus);
     }
 
     public boolean isDesktopActive() {
         return virtualDisplayActive || activeLeases.contains("desktop");
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof TelemetrySnapshot other)) return false;
-        return timestampMs == other.timestampMs
-                && uptimeSec == other.uptimeSec
-                && usbClean == other.usbClean
-                && sshdRunning == other.sshdRunning
-                && syncthingRunning == other.syncthingRunning
-                && fileshareRunning == other.fileshareRunning
-                && autoRunning == other.autoRunning
-                && guardRunning == other.guardRunning
-                && thermalThrottled == other.thermalThrottled
-                && batteryCap == other.batteryCap
-                && debianMounted == other.debianMounted
-                && virtualDisplayActive == other.virtualDisplayActive
-                && ffmpegActive == other.ffmpegActive
-                && Objects.equals(serial, other.serial)
-                && Objects.equals(perfMode, other.perfMode)
-                && Objects.equals(activeLeases, other.activeLeases);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(timestampMs, serial, perfMode, activeLeases, usbClean, batteryCap);
-    }
-
-    @Override
-    public String toString() {
-        return "TelemetrySnapshot{model=" + model + ", mode=" + perfMode
-                + ", usbClean=" + usbClean + ", shell=" + shellTempC + "C}";
     }
 }

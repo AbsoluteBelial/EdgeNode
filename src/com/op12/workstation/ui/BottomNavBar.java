@@ -2,6 +2,8 @@ package com.op12.workstation.ui;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -23,11 +25,15 @@ public final class BottomNavBar extends LinearLayout {
     private static final int NAV_MAX_WIDTH_DP = 640;
 
     private final FrameLayout track;
+    private final LinearLayout row;
     private final View pill;
     private final LinearLayout[] items = new LinearLayout[3];
     private final ImageView[] icons = new ImageView[3];
     private final TextView[] texts = new TextView[3];
+    private final View servicesBadgeDot;
+    private final GradientDrawable servicesBadgeBg;
     private int selectedIdx = 0;
+    private boolean hasServicesBadge = false;
 
     public BottomNavBar(Context ctx, IntConsumer onSelect) {
         super(ctx);
@@ -42,23 +48,37 @@ public final class BottomNavBar extends LinearLayout {
 
         pill = new View(ctx);
         pill.setBackground(DesignSystem.box(ctx,
-                DesignSystem.ACCENT_TINT, DesignSystem.ACCENT_DEEP, DesignSystem.RADIUS_LG, 1));
+                DesignSystem.ACCENT_TINT,
+                DesignSystem.blendOver(DesignSystem.ACCENT_TINT, DesignSystem.ACCENT, 0.18f),
+                DesignSystem.RADIUS_FULL, DesignSystem.HAIRLINE_DP));
+        pill.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         track.addView(pill, new FrameLayout.LayoutParams(
-                DesignSystem.dp(ctx, 96), DesignSystem.dp(ctx, DesignSystem.SPACE_12),
+                DesignSystem.dp(ctx, DesignSystem.PILL_MIN_WIDTH_DP),
+                DesignSystem.dp(ctx, DesignSystem.TOUCH_MIN_DP),
                 Gravity.CENTER_VERTICAL | Gravity.START));
 
-        LinearLayout row = DesignSystem.row(ctx);
+        servicesBadgeBg = DesignSystem.dotRingBox(ctx, DesignSystem.WARN, DesignSystem.NAV_BG);
+        servicesBadgeBg.setStroke(Math.max(2, DesignSystem.dp(ctx, DesignSystem.SPACE_05)), DesignSystem.NAV_BG);
+        servicesBadgeDot = new View(ctx);
+        servicesBadgeDot.setBackground(servicesBadgeBg);
+        servicesBadgeDot.setVisibility(GONE);
+        servicesBadgeDot.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        row = DesignSystem.row(ctx);
         row.setGravity(Gravity.CENTER);
         for (int i = 0; i < 3; i++) {
             final int idx = i;
             LinearLayout item = DesignSystem.col(ctx);
             item.setGravity(Gravity.CENTER);
-            item.setMinimumHeight(DesignSystem.dp(ctx, DesignSystem.SPACE_12));
+            item.setMinimumHeight(DesignSystem.dp(ctx, DesignSystem.TOUCH_MIN_DP));
+            item.setMinimumWidth(DesignSystem.dp(ctx, DesignSystem.TOUCH_MIN_DP));
             item.setPadding(DesignSystem.dp(ctx, DesignSystem.SPACE_2),
                     DesignSystem.dp(ctx, DesignSystem.SPACE_1),
                     DesignSystem.dp(ctx, DesignSystem.SPACE_2),
                     DesignSystem.dp(ctx, DesignSystem.SPACE_1));
+            item.setBackground(DesignSystem.focusRingOverlay(ctx, DesignSystem.RADIUS_FULL));
             item.setFocusable(true);
+            Motion.attachPress(item);
             item.setOnClickListener(v -> {
                 if (selectedIdx != idx) {
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -67,14 +87,28 @@ public final class BottomNavBar extends LinearLayout {
                 }
             });
 
+            int sz = DesignSystem.dp(ctx, DesignSystem.ICON_MD_DP);
             ImageView iv = new ImageView(ctx);
             iv.setImageResource(ICONS[i]);
             iv.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            int sz = DesignSystem.dp(ctx, DesignSystem.ICON_MD_DP);
-            item.addView(iv, new LayoutParams(sz, sz));
+
+            if (i == 1) {
+                FrameLayout iconWrap = new FrameLayout(ctx);
+                iconWrap.addView(iv, new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER));
+                int dotSz = DesignSystem.dp(ctx, DesignSystem.BADGE_DOT_DP);
+                FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(dotSz, dotSz, Gravity.TOP | Gravity.END);
+                iconWrap.addView(servicesBadgeDot, bLp);
+                int wrapW = sz + DesignSystem.dp(ctx, DesignSystem.SPACE_2);
+                item.addView(iconWrap, new LayoutParams(wrapW, sz));
+            } else {
+                item.addView(iv, new LayoutParams(sz, sz));
+            }
 
             TextView tv = DesignSystem.tv(ctx, "",
                     DesignSystem.TYPE_CAPTION, DesignSystem.LH_CAPTION, DesignSystem.TEXT_TERTIARY, false);
+            tv.setGravity(Gravity.CENTER);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
             LayoutParams tLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tLp.topMargin = DesignSystem.dp(ctx, DesignSystem.SPACE_1);
             item.addView(tv, tLp);
@@ -98,6 +132,17 @@ public final class BottomNavBar extends LinearLayout {
         setSelectedTab(0, false);
     }
 
+    public void setServicesBadge(int colorOrZero) {
+        hasServicesBadge = colorOrZero != 0;
+        if (!hasServicesBadge) {
+            servicesBadgeDot.setVisibility(GONE);
+        } else {
+            servicesBadgeBg.setColor(colorOrZero);
+            servicesBadgeDot.setVisibility(VISIBLE);
+        }
+        updateAccessibilityDescriptions();
+    }
+
     public void applyLanguage() {
         String[] labels = {
                 I18n.t("遥测", "Telemetry"),
@@ -106,7 +151,18 @@ public final class BottomNavBar extends LinearLayout {
         };
         for (int i = 0; i < 3; i++) {
             texts[i].setText(labels[i]);
-            items[i].setContentDescription(labels[i]);
+        }
+        updateAccessibilityDescriptions();
+    }
+
+    private void updateAccessibilityDescriptions() {
+        for (int i = 0; i < 3; i++) {
+            String base = texts[i].getText().toString();
+            if (i == 1 && hasServicesBadge) {
+                items[i].setContentDescription(base + ", " + I18n.t("有待处理状态", "attention needed"));
+            } else {
+                items[i].setContentDescription(base);
+            }
         }
     }
 
@@ -116,7 +172,8 @@ public final class BottomNavBar extends LinearLayout {
             boolean active = i == index;
             items[i].setSelected(active);
             icons[i].setColorFilter(active ? DesignSystem.ACCENT : DesignSystem.TEXT_TERTIARY);
-            texts[i].setTextColor(active ? DesignSystem.TEXT_PRIMARY : DesignSystem.TEXT_TERTIARY);
+            icons[i].setAlpha(active ? 1f : 0.90f);
+            texts[i].setTextColor(active ? DesignSystem.ACCENT_DEEP : DesignSystem.TEXT_TERTIARY);
             texts[i].setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
         positionPill(index, animate);
@@ -126,17 +183,28 @@ public final class BottomNavBar extends LinearLayout {
         int innerW = track.getWidth() - track.getPaddingLeft() - track.getPaddingRight();
         if (innerW <= 0) return;
         int slotW = innerW / 3;
-        int pillW = Math.max(DesignSystem.dp(getContext(), DesignSystem.SPACE_12),
-                Math.min(DesignSystem.dp(getContext(), 112), slotW - DesignSystem.dp(getContext(), DesignSystem.SPACE_2)));
+        int pillW = Math.max(DesignSystem.dp(getContext(), DesignSystem.TOUCH_MIN_DP),
+                Math.min(DesignSystem.dp(getContext(), DesignSystem.PILL_MAX_WIDTH_DP),
+                        slotW - DesignSystem.dp(getContext(), DesignSystem.SPACE_3)));
+        int pillH = Math.max(DesignSystem.dp(getContext(), DesignSystem.TOUCH_MIN_DP), row.getHeight());
         ViewGroup.LayoutParams lp = pill.getLayoutParams();
-        if (lp.width != pillW) {
+        boolean resized = lp.width != pillW || lp.height != pillH;
+        if (resized) {
             lp.width = pillW;
+            lp.height = pillH;
             pill.setLayoutParams(lp);
         }
-        float targetX = idx * slotW + (slotW - pillW) * 0.5f;
-        if (animate) {
+        float slotLeft = (items[idx] != null && items[idx].getWidth() > 0)
+                ? items[idx].getLeft()
+                : idx * slotW;
+        float itemW = (items[idx] != null && items[idx].getWidth() > 0)
+                ? items[idx].getWidth()
+                : slotW;
+        float targetX = slotLeft + (itemW - pillW) * 0.5f;
+        if (animate && !resized) {
             Motion.glidePill(pill, targetX);
         } else {
+            pill.animate().cancel();
             pill.setTranslationX(targetX);
         }
     }

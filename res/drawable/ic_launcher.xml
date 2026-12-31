@@ -1,22 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="48dp"
     android:height="48dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
-    <path
-        android:fillColor="#141A22"
-        android:pathData="M11,2 L37,2 A9,9 0 0,1 46,11 L46,37 A9,9 0 0,1 37,46 L11,46 A9,9 0 0,1 2,37 L2,11 A9,9 0 0,1 11,2 Z" />
-    <path
-        android:strokeColor="#287B8F"
-        android:strokeWidth="2.4"
-        android:fillColor="#00000000"
-        android:pathData="M13,13 L35,13 L35,35 L13,35 Z" />
-    <path
-        android:strokeColor="#3CA2BA"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:fillColor="#00000000"
-        android:pathData="M17,26 L21,26 L23.5,19.5 L26.5,29 L28.5,24 L31.5,24" />
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+
+    <!-- Compatible @drawable/ic_launcher fallback aligned with adaptive icon mark (no nested boxes) -->
+    <path android:pathData="M16,0 L56,0 A16,16 0 0,1 72,16 L72,56 A16,16 0 0,1 56,72 L16,72 A16,16 0 0,1 0,56 L0,16 A16,16 0 0,1 16,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="4"
+                android:startY="2"
+                android:endX="68"
+                android:endY="70">
+                <item android:offset="0.0" android:color="@color/ic_launcher_bg_top" />
+                <item android:offset="0.48" android:color="@color/ic_launcher_bg_mid" />
+                <item android:offset="1.0" android:color="@color/ic_launcher_bg_bottom" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <group
+        android:translateX="-18"
+        android:translateY="-18">
+        <path
+            android:fillColor="@color/ic_launcher_fg_spine_top"
+            android:pathData="M66.50,31.50 L44.09,31.50 Q42.84,31.50 41.96,32.38 L31.38,42.96 Q30.50,43.84 30.50,45.09 L30.50,62.91 Q30.50,64.16 31.38,65.04 L41.96,75.62 Q42.84,76.50 44.09,76.50 L66.50,76.50 A5.0,5.0 0 1,0 66.50,68.50 L46.90,68.50 Q46.16,68.50 45.63,67.97 L39.03,61.37 Q38.50,60.84 38.50,60.10 L38.50,47.90 Q38.50,47.16 39.03,46.63 L45.63,40.03 Q46.16,39.50 46.90,39.50 L66.50,39.50 A5.0,5.0 0 1,0 66.50,31.50 Z" />
+        <path
+            android:fillColor="@color/ic_launcher_fg_node_end"
+            android:pathData="M65.80,50.10 L48.90,50.10 A3.9,3.9 0 0,0 48.90,57.90 L65.80,57.90 A6.5,6.5 0 1,0 65.80,50.10 Z" />
+    </group>
 </vector>

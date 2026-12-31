@@ -16,7 +16,7 @@ public final class RuntimeLocator {
     public static final String LEGACY_DEBIAN = "/data/adb/ap/bin/op12_debian";
     public static final String LEGACY_PROBE = "/data/adb/ap/bin/op12_mon_probe";
 
-    private static volatile StackMode detected = StackMode.LEGACY_OP12;
+    private static volatile StackMode detected = StackMode.NONE;
 
     private RuntimeLocator() {}
 
@@ -29,44 +29,84 @@ public final class RuntimeLocator {
     }
 
     public static String ctlBin() {
-        return switch (detected) {
+        return ctlBin(detected);
+    }
+
+    public static String ctlBin(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
             case EDGENODE -> EDGENODE_CTL;
             case SHIZUKU_SHELL -> SHIZUKU_CTL;
-            default -> LEGACY_CTL;
+            case LEGACY_OP12 -> LEGACY_CTL;
+            case NONE -> null;
         };
     }
 
     public static String debianBin() {
-        return detected == StackMode.EDGENODE ? EDGENODE_DEBIAN : LEGACY_DEBIAN;
+        return debianBin(detected);
+    }
+
+    public static String debianBin(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
+            case EDGENODE -> EDGENODE_DEBIAN;
+            case LEGACY_OP12 -> LEGACY_DEBIAN;
+            default -> null;
+        };
     }
 
     public static String probeBin() {
-        return switch (detected) {
+        return probeBin(detected);
+    }
+
+    public static String probeBin(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
             case EDGENODE -> EDGENODE_PROBE;
             case SHIZUKU_SHELL -> SHIZUKU_PROBE;
-            default -> LEGACY_PROBE;
+            case LEGACY_OP12 -> LEGACY_PROBE;
+            case NONE -> null;
         };
     }
 
     public static String autoLogPath() {
-        return detected == StackMode.EDGENODE
-                ? (EDGENODE_ROOT + "/log/auto.log")
-                : "/data/adb/ap/log/op12_auto.log";
+        return autoLogPath(detected);
+    }
+
+    public static String autoLogPath(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
+            case EDGENODE -> EDGENODE_ROOT + "/log/auto.log";
+            case LEGACY_OP12 -> "/data/adb/ap/log/op12_auto.log";
+            default -> null;
+        };
     }
 
     public static String guardLogPath() {
-        return switch (detected) {
+        return guardLogPath(detected);
+    }
+
+    public static String guardLogPath(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
             case EDGENODE -> EDGENODE_ROOT + "/log/guard.log";
             case SHIZUKU_SHELL -> SHIZUKU_ROOT + "/log/guard.log";
-            default -> "/data/adb/oplus_charge_guard/guard.log";
+            case LEGACY_OP12 -> "/data/adb/oplus_charge_guard/guard.log";
+            case NONE -> null;
         };
     }
 
     public static String syncthingLogPath() {
-        return switch (detected) {
+        return syncthingLogPath(detected);
+    }
+
+    public static String syncthingLogPath(StackMode stack) {
+        if (stack == null) return null;
+        return switch (stack) {
             case EDGENODE -> EDGENODE_ROOT + "/log/syncthing.log";
             case SHIZUKU_SHELL -> SHIZUKU_ROOT + "/log/syncthing.log";
-            default -> "/data/data/com.termux/files/home/workstation/logs/syncthing.log";
+            case LEGACY_OP12 -> "/data/data/com.termux/files/home/workstation/logs/syncthing.log";
+            case NONE -> null;
         };
     }
 }

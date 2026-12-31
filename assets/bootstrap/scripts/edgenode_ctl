@@ -1,8 +1,24 @@
 #!/system/bin/sh
-# EdgeNode Universal Master Service Controller (Zero-Termux Core Stack)
-BASE=/data/adb/edgenode
-BB="$BASE/bin/busybox"
-CMD="${1:-status}"
+# EdgeNode Universal Master Service Controller (strict PID/ticks/UID/socket/ns verified, fail-closed)
+umask 077
+_is_prod=0
+case "$0" in
+  /data/adb/edgenode/*) _is_prod=1 ;;
+esac
+if [ "$_is_prod" = "0" ] && [ "${EDGENODE_TEST_MODE:-0}" = "1" ] && [ -n "${EDGENODE_BASE:-}" ]; then
+  BASE="$EDGENODE_BASE"
+  PROC_DIR="${EDGENODE_PROC_DIR:-/proc}"
+  BB="${EDGENODE_BB:-$BASE/bin/busybox}"
+  WS="${EDGENODE_WS:-$BASE/ws}"
+else
+  BASE=/data/adb/edgenode
+  PROC_DIR=/proc
+  BB="$BASE/bin/busybox"
+  WS=/sdcard/Workstation
+fi
+. "$BASE/bin/edgenode_lib.sh"
+
+CMD="${1:-}"
 ARG2="${2:-}"
 RUN="$BASE/run"
 LOG="$BASE/log"
@@ -11,70 +27,170 @@ LEASED="$RUN/leases"
 STBIN="$BASE/bin/syncthing"
 STHOME="$BASE/syncthing"
 STLOG="$LOG/syncthing.log"
+STPID="$RUN/syncthing.pid"
+STMETA="$RUN/syncthing.meta"
 FSPID="$RUN/fileshare.pid"
+FSMETA="$RUN/fileshare.meta"
 SSHPID="$RUN/sshd.pid"
+SSHMETA="$RUN/sshd.meta"
+ROOTFS="$BASE/debian/rootfs"
 
-mkdir -p "$RUN" "$LEASED" "$LOG" "$STHOME" /sdcard/Workstation/shared /sdcard/Workstation/obsidian_mirror /sdcard/Workstation/media/in /sdcard/Workstation/media/out /sdcard/Workstation/models 2>/dev/null || true
+mkdir -p "$RUN" "$LEASED" "$LOG" "$STHOME" "$WS/shared" "$WS/obsidian_mirror" "$WS/media/in" "$WS/media/out" "$WS/models" 2>/dev/null || true
 
 start_sshd() {
-  if [ -f "$SSHPID" ] && kill -0 "$(cat "$SSHPID" 2>/dev/null)" 2>/dev/null; then
-    echo "[edgenode] sshd already running (port 8022)"
+  if en_verify_managed "$SSHPID" "$SSHMETA" "/usr/sbin/sshd" "$ROOTFS"; then
+    _p=$(cat "$SSHPID")
+    if en_pid_owns_socket "$_p" 8022 any 0; then
+      echo "[edgenode] sshd already running (port 8022)"
+      return 0
+    fi
+  fi
+  if en_port_any_listener 8022 any; then
+    echo "[edgenode] ERROR: port 8022 occupied by unmanaged process" >&2
+    return 1
+  fi
+  if [ ! -x "$ROOTFS/usr/sbin/sshd" ] || [ -L "$ROOTFS/usr/sbin/sshd" ]; then
+    echo "[edgenode] openssh-server not installed in Debian rootfs yet" >&2
+    return 1
+  fi
+  nohup "$BASE/bin/edgenode_debian" sshd-run >>"$LOG/sshd.log" 2>&1 </dev/null &
+  _pid=$!
+  _rf_real=$(en_realpath "$ROOTFS")
+  _p1ns=$(en_readlink "$PROC_DIR/1/ns/mnt")
+  _ok=0
+  _tries=25
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid"; then
+      _lr=$(en_readlink "$PROC_DIR/$_pid/root")
+      _lns=$(en_readlink "$PROC_DIR/$_pid/ns/mnt")
+      _cmd=$(en_read_cmdline "$_pid" || true)
+      case "$_cmd" in
+        *"/usr/sbin/sshd"*"-p 8022"*)
+          if [ -n "$_rf_real" ] && [ "$_lr" = "$_rf_real" ] && [ -n "$_lns" ] && [ -n "$_p1ns" ] && [ "$_lns" != "$_p1ns" ]; then
+            if en_pid_owns_socket "$_pid" 8022 any 0; then
+              _ok=1
+              break
+            fi
+          fi
+          ;;
+      esac
+    else
+      break
+    fi
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 150000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" = "1" ] && en_write_managed "$SSHPID" "$SSHMETA" "$_pid" "/usr/sbin/sshd" "$ROOTFS" "$_lns"; then
+    echo "[edgenode] debian sshd started on :8022 (private-ns, pubkey-only)"
     return 0
   fi
-  if [ -x "$BASE/debian/rootfs/usr/sbin/sshd" ]; then
-    "$BASE/bin/edgenode_debian" exec "mkdir -p /run/sshd && /usr/sbin/sshd -p 8022 -o PasswordAuthentication=no -o PermitRootLogin=prohibit-password -o PidFile=/run/sshd.pid" >/dev/null 2>&1
-    sleep 1
-    pid=$(cat "$BASE/debian/rootfs/run/sshd.pid" 2>/dev/null)
-    [ -n "$pid" ] && echo "$pid" > "$SSHPID"
-    echo "[edgenode] debian sshd started on :8022 (pubkey-only)"
-    return 0
+  if en_pid_alive "$_pid"; then
+    _fail_cmd=$(en_read_cmdline "$_pid" || true)
+    case "$_fail_cmd" in
+      *"edgenode_debian"*|*"/usr/sbin/sshd"*) en_signal_pid TERM "$_pid" || true ;;
+    esac
   fi
-  echo "[edgenode] openssh-server not installed in Debian rootfs yet" >&2
+  echo "[edgenode] ERROR: sshd failed private-ns or socket ownership verification on :8022" >&2
   return 1
 }
 
 stop_sshd() {
-  [ -f "$SSHPID" ] && kill "$(cat "$SSHPID" 2>/dev/null)" 2>/dev/null || true
-  pkill -f "sshd -p 8022" 2>/dev/null || true
-  rm -f "$SSHPID"
-  echo "[edgenode] sshd stopped"
+  en_stop_managed "$SSHPID" "$SSHMETA" "/usr/sbin/sshd" "sshd" "edgenode" "$ROOTFS"
 }
 
 start_syncthing() {
-  if pgrep -x syncthing >/dev/null 2>&1; then
-    echo "[edgenode] syncthing already running (127.0.0.1:8384)"
-    return 0
+  if en_verify_managed "$STPID" "$STMETA" "--home=$STHOME"; then
+    _p=$(cat "$STPID")
+    if en_pid_owns_socket "$_p" 8384 "127.0.0.1" 1 "$STHOME"; then
+      echo "[edgenode] syncthing already running (127.0.0.1:8384)"
+      return 0
+    fi
+  fi
+  if en_port_any_listener 8384 "127.0.0.1"; then
+    echo "[edgenode] ERROR: 127.0.0.1:8384 occupied by unmanaged process" >&2
+    return 1
   fi
   [ -x "$STBIN" ] || { echo "[edgenode] syncthing binary not installed" >&2; return 1; }
   nohup "$STBIN" serve --home="$STHOME" --gui-address=127.0.0.1:8384 --no-browser --no-restart >>"$STLOG" 2>&1 </dev/null &
-  sleep 2
+  _pid=$!
+  _ok=0
+  _tries=25
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid"; then
+      if en_pid_owns_socket "$_pid" 8384 "127.0.0.1" 1 "$STHOME"; then
+        _ok=1
+        break
+      fi
+    else
+      break
+    fi
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 200000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" != "1" ] || ! en_write_managed "$STPID" "$STMETA" "$_pid" "--home=$STHOME"; then
+    if en_pid_alive "$_pid"; then
+      _fc=$(en_read_cmdline "$_pid" || true)
+      case "$_fc" in *"--home=$STHOME"*) en_signal_pid TERM "$_pid" || true ;; esac
+    fi
+    echo "[edgenode] ERROR: syncthing failed to bind 127.0.0.1:8384" >&2
+    return 1
+  fi
   "$STBIN" device-id --home="$STHOME" 2>/dev/null > "$RUN/syncthing_id.cache" || true
-  pgrep -x syncthing >/dev/null 2>&1 && echo "[edgenode] syncthing started (127.0.0.1:8384)" || { echo "[edgenode] syncthing failed" >&2; return 1; }
+  chmod 600 "$RUN/syncthing_id.cache" 2>/dev/null || true
+  echo "[edgenode] syncthing started (127.0.0.1:8384)"
 }
 
 stop_syncthing() {
-  pkill -x syncthing 2>/dev/null || true
-  echo "[edgenode] syncthing stopped"
+  en_stop_managed "$STPID" "$STMETA" "--home=$STHOME" "syncthing" "edgenode"
 }
 
 start_fileshare() {
   TSIP=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{split($2,a,"/"); print a[1]; exit}')
-  BIND="${TSIP:-127.0.0.1}"
-  if [ -f "$FSPID" ] && kill -0 "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null; then
-    echo "[edgenode] fileshare already running (http://$BIND:8088)"
-    return 0
+  [ -n "$TSIP" ] || { echo "[edgenode] ERROR: Tailscale offline" >&2; return 1; }
+  BIND="$TSIP"
+  if en_verify_managed "$FSPID" "$FSMETA" "$WS/shared"; then
+    _p=$(cat "$FSPID")
+    if en_pid_owns_socket "$_p" 8088 "$BIND" 0; then
+      echo "[edgenode] fileshare already running (:8088)"
+      return 0
+    fi
   fi
-  "$BB" httpd -p "$BIND:8088" -h /sdcard/Workstation/shared
-  pid=$(pgrep -f "httpd -p $BIND:8088" | head -n 1)
-  [ -n "$pid" ] && echo "$pid" > "$FSPID"
-  echo "[edgenode] fileshare started (http://$BIND:8088 -> /sdcard/Workstation/shared)"
+  if en_port_any_listener 8088 any; then
+    echo "[edgenode] ERROR: port 8088 occupied by unmanaged process" >&2
+    return 1
+  fi
+  nohup "$BB" httpd -f -p "$BIND:8088" -h "$WS/shared" </dev/null >/dev/null 2>&1 &
+  _pid=$!
+  _ok=0
+  _tries=15
+  if en_is_mock_proc; then _tries=2; fi
+  _i=0
+  while [ "$_i" -lt "$_tries" ]; do
+    if en_pid_alive "$_pid"; then
+      if en_pid_owns_socket "$_pid" 8088 "$BIND" 0; then
+        _ok=1
+        break
+      fi
+    else
+      break
+    fi
+    if en_is_mock_proc; then _i=$((_i + 1)); else "$BB" usleep 150000 2>/dev/null || sleep 1; _i=$((_i + 1)); fi
+  done
+  if [ "$_ok" != "1" ] || ! en_write_managed "$FSPID" "$FSMETA" "$_pid" "$WS/shared"; then
+    if en_pid_alive "$_pid"; then
+      _fc=$(en_read_cmdline "$_pid" || true)
+      case "$_fc" in *"$WS/shared"*) en_signal_pid TERM "$_pid" || true ;; esac
+    fi
+    echo "[edgenode] ERROR: fileshare failed to bind :8088" >&2
+    return 1
+  fi
+  echo "[edgenode] fileshare started (:8088 -> $WS/shared)"
 }
 
 stop_fileshare() {
-  [ -f "$FSPID" ] && kill "$(cat "$FSPID" 2>/dev/null)" 2>/dev/null || true
-  pkill -f "httpd -p .*:8088" 2>/dev/null || true
-  rm -f "$FSPID"
-  echo "[edgenode] fileshare stopped"
+  en_stop_managed "$FSPID" "$FSMETA" "$WS/shared" "fileshare" "edgenode"
 }
 
 case "$CMD" in
@@ -96,12 +212,24 @@ case "$CMD" in
   guard-stop) "$BASE/bin/edgenode_guard" stop ;;
   lease-acquire)
     tag="${ARG2:-default}"
+    case "$tag" in
+      ''|*[!A-Za-z0-9._-]*|*..*|.*|-*)
+        echo "ERR: invalid lease tag: $tag" >&2
+        exit 2
+        ;;
+    esac
     date +%s > "$LEASED/$tag"
     [ ! -f "$LOCKF" ] && "$BASE/bin/edgenode_perf" workstation >/dev/null 2>&1
     echo "[edgenode] lease acquired: $tag"
     ;;
   lease-release)
     tag="${ARG2:-default}"
+    case "$tag" in
+      ''|*[!A-Za-z0-9._-]*|*..*|.*|-*)
+        echo "ERR: invalid lease tag: $tag" >&2
+        exit 2
+        ;;
+    esac
     rm -f "$LEASED/$tag"
     if [ -z "$(ls -A "$LEASED" 2>/dev/null)" ] && [ ! -f "$LOCKF" ]; then
       "$BASE/bin/edgenode_perf" daily >/dev/null 2>&1
@@ -115,7 +243,7 @@ case "$CMD" in
         "$BASE/bin/edgenode_perf" "$ARG2"
         echo "[edgenode] perf locked: $ARG2"
         ;;
-      *) echo "Usage: edgenode_ctl lock {daily|workstation|powersave}" ;;
+      *) echo "Usage: edgenode_ctl lock {daily|workstation|powersave}" >&2; exit 64 ;;
     esac
     ;;
   unlock)
@@ -125,15 +253,33 @@ case "$CMD" in
   workstation) "$BASE/bin/edgenode_perf" workstation ;;
   daily) "$BASE/bin/edgenode_perf" daily ;;
   powersave) "$BASE/bin/edgenode_perf" powersave ;;
-  status|*)
+  status)
     echo "=== EDGENODE RUNTIME ==="
-    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$(ip -4 addr show tailscale0 2>/dev/null | "$BB" awk '/inet /{print $2; exit}')"
+    _ts_state=$(ip -4 addr show tailscale0 2>/dev/null | grep -q 'inet ' && echo up || echo down)
+    echo "usb_func=$(/system/bin/svc usb getFunctions 2>/dev/null) tailscale0=$_ts_state"
     "$BASE/bin/edgenode_mon_ctl" status
     "$BASE/bin/edgenode_auto" status
     "$BASE/bin/edgenode_guard" status
-    [ -d "$BASE/debian/rootfs/etc" ] && "$BASE/bin/edgenode_debian" status || echo "debian: not installed"
-    pgrep -x syncthing >/dev/null 2>&1 && echo "syncthing: running" || echo "syncthing: stopped"
-    pgrep -f "sshd -p 8022" >/dev/null 2>&1 && echo "sshd: running" || echo "sshd: stopped"
+    [ -d "$ROOTFS/etc" ] && "$BASE/bin/edgenode_debian" status || echo "debian: not installed"
+    if en_verify_managed "$STPID" "$STMETA" "--home=$STHOME" && en_pid_owns_socket "$(cat "$STPID")" 8384 "127.0.0.1" 1 "$STHOME"; then
+      echo "syncthing: running"
+    else
+      echo "syncthing: stopped"
+    fi
+    if en_verify_managed "$SSHPID" "$SSHMETA" "/usr/sbin/sshd" "$ROOTFS" && en_pid_owns_socket "$(cat "$SSHPID")" 8022 any 0; then
+      echo "sshd: running"
+    else
+      echo "sshd: stopped"
+    fi
+    if en_verify_managed "$FSPID" "$FSMETA" "$WS/shared" && en_pid_owns_socket "$(cat "$FSPID")" 8088 any 0; then
+      echo "fileshare: running (:8088)"
+    else
+      echo "fileshare: stopped"
+    fi
     "$BASE/bin/edgenode_perf" status
+    ;;
+  *)
+    echo "Usage: edgenode_ctl {status|usb-charge|sshd-start|sshd-stop|syncthing-start|syncthing-stop|syncthing-id|fileshare-start|fileshare-stop|auto-start|auto-stop|guard-start|guard-stop|lease-acquire|lease-release|lock|unlock|workstation|daily|powersave}" >&2
+    exit 64
     ;;
 esac
